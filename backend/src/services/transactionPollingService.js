@@ -124,13 +124,7 @@ async function recordIncomingTransaction(tx, school, operation, meta = {}) {
   // Funnel: transaction received by the poller
   _incFunnel('received', schoolId);
 
-  // Extract and validate payment. One Horizon operations fetch per tx (#1976).
-  const valid = await extractValidPayment(tx, stellarAddress);
-  if (!valid) {
-    return { processed: false, reason: 'invalid_payment', terminal: true };
-  }
-
-  const { payOp, memo, asset } = valid;
+  // The caller already extracted this creditable operation once for the tx.
   // detectAsset returns { assetCode, assetType, assetIssuer } — the code lives
   // on `assetCode`, never `asset.code` (#1555, #1970). Fall back to the
   // operation's own asset code so per-asset limits are always applied.
@@ -145,15 +139,6 @@ async function recordIncomingTransaction(tx, school, operation, meta = {}) {
   });
   if (!limitValidation.valid) {
     logger.warn('Payment outside limits', {
-      txHash: tx.hash,
-      correlationId,
-      schoolId,
-      amount: paymentAmount,
-      asset: assetCode,
-      error: limitValidation.error
-    });
-    if (!limitValidation.valid) {
-      logger.warn('Payment outside limits', {
         txHash: tx.hash,
         correlationId,
         schoolId,
@@ -161,9 +146,9 @@ async function recordIncomingTransaction(tx, school, operation, meta = {}) {
         assetCode: op.assetCode,
         amount: op.amount,
         error: limitValidation.error,
-      });
-      // #1975 — record the terminal rejection so the tx is not re-fetched forever.
-      await recordPaymentVerificationAttempt({
+    });
+    // #1975 — record the terminal rejection so the tx is not re-fetched forever.
+    await recordPaymentVerificationAttempt({
         schoolId,
         txHash: tx.hash,
         opIndex: op.opIndex,
@@ -173,9 +158,8 @@ async function recordIncomingTransaction(tx, school, operation, meta = {}) {
         outcome: 'rejected',
         reason: 'amount_limit_exceeded',
         detail: limitValidation.error || null,
-      });
-      return { processed: false, reason: 'amount_limit_exceeded', terminal: true };
-    }
+    });
+    return { processed: false, reason: 'amount_limit_exceeded', terminal: true };
   }
 
   // Funnel: payment passed amount/memo validation
