@@ -7,7 +7,7 @@ const { sendAdminAlert } = require('../services/alertService');
 const { getRedisClient, isRedisReady } = require('../config/redisClient');
 const { hashIp, stripQueryString } = require('../utils/piiRedaction');
 const User = require('../models/userModel');
-const School = require('../models/School');
+const School = require('../models/schoolModel');
 const tokenService = require('../services/tokenService');
 const {
   findActiveBlock,
