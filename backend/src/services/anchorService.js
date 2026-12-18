@@ -102,7 +102,7 @@ const STELLAR_PUBLIC_KEY_PATTERN = /^G[A-Z2-7]{55}$/;
 
 /**
  * Validate that a URL is safe to contact: HTTPS only, public IPs only, with
- * pinned DNS resolution (see utils/ssrfProtection). Throws on rejection.
+ * pinned DNS resolution (see utils/validateWebhookUrl). Throws on rejection.
  *
  * @param {string} url
  * @param {string} label  used in error messages
