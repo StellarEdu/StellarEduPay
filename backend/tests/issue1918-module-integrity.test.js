@@ -22,7 +22,6 @@ const KNOWN_UNRESOLVED = new Set([
   'routes/webhookEndpointRoutes.js -> ../middleware/resolveSchool',
   'services/sessionStore.js -> ./authController',
   'services/paymentService.js -> ../config/stellar',
-  'services/metricsRollupService.js -> ../utils/metrics',
   'services/__tests__/transactionPollingService.test.js -> ../fiatSnapshotService',
   'controllers/schoolController.js -> ../services/lockoutService',
   'controllers/schoolController.js -> ../services/mfaService',

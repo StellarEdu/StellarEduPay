@@ -12,6 +12,7 @@
 const Payment = require('../models/paymentModel');
 const { DailyMetrics, MonthlyMetrics } = require('../models/metricsModel');
 const logger = require('../utils/logger');
+const metrics = require('../metrics');
 
 // #1766 — 'partial' and 'underpaid' are distinct statuses (see
 // docs/payment-plans-underpaid-reconciliation.md); both are counted so the
@@ -276,7 +277,6 @@ async function _setLastRunAt(jobName, when) {
 function _recordJobSuccess(jobName, when) {
   const seconds = Math.floor(when.getTime() / 1000);
   try {
-    const metrics = require('../utils/metrics');
     if (metrics && typeof metrics.setGauge === 'function') {
       metrics.setGauge('job_last_success_timestamp_seconds', seconds, { job: jobName });
       return;
