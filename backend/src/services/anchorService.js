@@ -60,7 +60,6 @@ const _tomlCache = new Map(); // homeDomain → { value, expiresAt }
 const _jwtCache = new Map(); // `${homeDomain}|${account}` → { jwt, expiresAt }
 const JWT_DEFAULT_TTL_MS = 5 * 60 * 1000; // fallback when the JWT has no exp
 const JWT_EXPIRY_SKEW_MS = 30 * 1000; // refresh slightly before expiry
-=======
 
 // ── Global anchor registry (fallback for schools without per-school config) ───
 let _globalAnchors = [];

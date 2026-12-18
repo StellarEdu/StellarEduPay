@@ -52,6 +52,14 @@ jobs:
           fi
           echo "No truncated-file placeholders found"
 
+      - name: Fail on unresolved merge-conflict markers
+        run: |
+          if git grep -n -E '^(<<<<<<<|=======|>>>>>>>)($|[[:space:]])' -- '*.js' '*.jsx'; then
+            echo "::error::Found unresolved merge-conflict markers in JavaScript source"
+            exit 1
+          fi
+          echo "No unresolved merge-conflict markers found"
+
       - name: Install backend dependencies
         working-directory: backend
         run: npm ci --ignore-scripts
