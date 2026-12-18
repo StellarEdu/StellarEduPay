@@ -109,6 +109,36 @@ function validateResolvedIp(ip) {
 }
 
 /**
+ * Create an https.Agent lookup callback that only returns previously
+ * validated addresses, preventing a second DNS lookup from rebinding.
+ * @param {string[]} addresses
+ * @returns {Function}
+ */
+function buildPinnedLookup(addresses) {
+  const entries = (addresses || [])
+    .filter((address) => net.isIP(address))
+    .map((address) => ({ address, family: net.isIPv6(address) ? 6 : 4 }));
+
+  return function pinnedLookup(hostname, options, callback) {
+    if (typeof options === 'function') {
+      callback = options;
+      options = {};
+    }
+    const opts = typeof options === 'number' ? { family: options } : (options || {});
+    const wanted = opts.family === 4 || opts.family === 6
+      ? entries.filter((entry) => entry.family === opts.family)
+      : entries;
+    if (!wanted.length) {
+      const error = new Error(`No validated address for ${hostname}`);
+      error.code = 'ENOTFOUND';
+      return process.nextTick(callback, error);
+    }
+    if (opts.all) return process.nextTick(callback, null, wanted);
+    return process.nextTick(callback, null, wanted[0].address, wanted[0].family);
+  };
+}
+
+/**
  * Validate a webhook URL for SSRF safety.
  *
  * Rules:
@@ -186,6 +216,7 @@ async function validateWebhookUrl(url) {
 
 module.exports = {
   validateWebhookUrl,
+  buildPinnedLookup,
   validateResolvedIp,
   isPrivateIPv4,
   isPrivateIPv6,

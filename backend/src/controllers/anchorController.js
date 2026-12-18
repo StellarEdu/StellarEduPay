@@ -14,7 +14,6 @@ const {
   discoverAnchorEndpoints,
   getCachedSep10Jwt,
 } = require('../services/anchorService');
-const { validateWebhookUrl } = require('../utils/ssrfGuard');
 const { query } = require('../config/database');
 
 /**
@@ -77,7 +76,7 @@ async function initiateDeposit(req, res, next) {
 
 /**
  * GET /api/anchor/status/:anchorTxId
- * Query: sep24Url (required), anchorId (used to re-authenticate if jwt lost)
+ * Query: anchorId (resolved from this school's server-side anchor configuration)
  *
  * The frontend polls this endpoint to show deposit progress without
  * needing to hold the SEP-10 JWT in the browser.
@@ -85,20 +84,11 @@ async function initiateDeposit(req, res, next) {
 async function getDepositStatus(req, res, next) {
   try {
     const { anchorTxId } = req.params;
-    const { sep24Url, anchorId } = req.query;
+    const { anchorId } = req.query;
 
-    if (!sep24Url || !anchorId) {
+    if (!anchorId) {
       return res.status(400).json({
-        error: 'sep24Url and anchorId query params are required',
-        code: 'VALIDATION_ERROR',
-      });
-    }
-
-    // Validate the caller-supplied SEP-24 URL (HTTPS only, public IPs only).
-    const sep24Check = await validateWebhookUrl(sep24Url);
-    if (!sep24Check.valid) {
-      return res.status(400).json({
-        error: `Invalid sep24Url: ${sep24Check.reason || 'not allowed'}`,
+        error: 'anchorId query param is required',
         code: 'VALIDATION_ERROR',
       });
     }
@@ -106,7 +96,7 @@ async function getDepositStatus(req, res, next) {
     // Reuse the cached SEP-10 JWT (refreshed only when it expires) instead of
     // running a full handshake on every status poll.
     const anchor = await resolveAnchorConfig(req.schoolId, anchorId);
-    const { sep10Url } = await discoverAnchorEndpoints(anchor.homeDomain);
+    const { sep10Url, sep24Url } = await discoverAnchorEndpoints(anchor.homeDomain);
 
     const StellarSdk = require('@stellar/stellar-sdk');
     const keypairSecret = process.env.ANCHOR_PLATFORM_KEYPAIR;

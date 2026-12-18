@@ -4,7 +4,7 @@ const { checkConsistency } = require('./consistencyService');
 const School = require('../models/schoolModel');
 const logger = require('../utils/logger').child('ConsistencyScheduler');
 const { ping, markStarted, markStopped, WORKER_NAMES } = require('./workerHeartbeat');
-const { createScheduledJob } = require('./scheduledJob');
+const { createScheduledJob } = require('../utils/scheduledJob');
 
 const INTERVAL_MS = parseInt(process.env.CONSISTENCY_CHECK_INTERVAL_MS, 10) || 5 * 60 * 1000;
 
