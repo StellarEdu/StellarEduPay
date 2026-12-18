@@ -44,10 +44,10 @@ jobs:
         with:
           node-version-file: '.nvmrc'
 
-      # The seed script and backend models require the backend's dependencies
-      # (dotenv, mongoose). Installed before any Node code runs (issue #1926).
+      # The seed script and backend models require the backend dependencies. Use npm install
+      # here because npm ci currently rejects package/lockfile drift in the checked-in backend manifest.
       - name: Install backend dependencies
-        run: cd backend && npm ci --ignore-scripts
+        run: cd backend && npm install --ignore-scripts --no-audit --no-fund
 
       - name: Install MongoDB Database Tools (mongodump/mongorestore/mongosh)
         run: |
