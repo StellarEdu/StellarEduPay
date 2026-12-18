@@ -39,7 +39,8 @@ const School = require('../models/schoolModel');
 const Student = require('../models/studentModel');
 const { processTransaction } = require('./transactionPollingService');
 const { server: horizonServer, networkPassphrase: NETWORK_PASSPHRASE } = require('../config/stellarConfig');
-const { validateWebhookUrl } = require('../utils/ssrfProtection');
+const https = require('https');
+const { validateWebhookUrl, buildPinnedLookup } = require('../utils/validateWebhookUrl');
 const logger = require('../utils/logger').child('AnchorService');
 
 // ── TOML parser (lazy, avoids hard dependency in test environments) ───────────
@@ -60,7 +61,6 @@ const _tomlCache = new Map(); // homeDomain → { value, expiresAt }
 const _jwtCache = new Map(); // `${homeDomain}|${account}` → { jwt, expiresAt }
 const JWT_DEFAULT_TTL_MS = 5 * 60 * 1000; // fallback when the JWT has no exp
 const JWT_EXPIRY_SKEW_MS = 30 * 1000; // refresh slightly before expiry
-
 // ── Global anchor registry (fallback for schools without per-school config) ───
 let _globalAnchors = [];
 try {
@@ -76,8 +76,18 @@ const ANCHOR_POLL_INTERVAL_MS = parseInt(process.env.ANCHOR_POLL_INTERVAL_MS || 
 const ANCHOR_POLL_MAX_ATTEMPTS = parseInt(process.env.ANCHOR_POLL_MAX_ATTEMPTS || '180', 10); // 30 min default
 
 // ── Lazy axios import (avoids hard dependency in test environments) ────────────
-function _axios() {
-  return require('axios').default;
+function _axios(resolvedIps) {
+  const axios = require('axios').default;
+  const lookup = buildPinnedLookup(resolvedIps);
+  const httpsAgent = new https.Agent({ keepAlive: false, lookup });
+  return {
+    get(url, config = {}) {
+      return axios.get(url, { ...config, httpsAgent, maxRedirects: 0, proxy: false });
+    },
+    post(url, data, config = {}) {
+      return axios.post(url, data, { ...config, httpsAgent, maxRedirects: 0, proxy: false });
+    },
+  };
 }
 
 // ── Stellar SDK lazy import ───────────────────────────────────────────────────
@@ -96,11 +106,15 @@ const STELLAR_PUBLIC_KEY_PATTERN = /^G[A-Z2-7]{55}$/;
  *
  * @param {string} url
  * @param {string} label  used in error messages
- * @returns {Promise<string>} the validated URL
+ * @returns {Promise<{url: string, resolvedIps: string[]}>} the validated URL and pinned addresses
  */
 async function _assertSafeUrl(url, label) {
   try {
-    await validateWebhookUrl(url);
+    const result = await validateWebhookUrl(url);
+    if (!result.valid || !Array.isArray(result.resolvedIps) || result.resolvedIps.length === 0) {
+      throw new Error(result.reason || 'URL did not resolve to a public address');
+    }
+    return { url, resolvedIps: result.resolvedIps };
   } catch (err) {
     throw Object.assign(
       new Error(`Rejected ${label} '${url}': ${err.message}`),
@@ -115,15 +129,14 @@ async function _assertSafeUrl(url, label) {
  * running the SSRF checks on it. Rejects private/internal addresses.
  *
  * @param {string} homeDomain
- * @returns {Promise<string>} the validated toml URL
+ * @returns {Promise<{url: string, resolvedIps: string[]}>} the validated TOML URL
  */
 async function _validateHomeDomain(homeDomain) {
   if (typeof homeDomain !== 'string' || !homeDomain.trim()) {
     throw Object.assign(new Error('Anchor homeDomain is required'), { code: 'ANCHOR_URL_REJECTED' });
   }
   const tomlUrl = `https://${homeDomain.trim()}/.well-known/stellar.toml`;
-  await _assertSafeUrl(tomlUrl, 'anchor homeDomain');
-  return tomlUrl;
+  return _assertSafeUrl(tomlUrl, 'anchor homeDomain');
 }
 
 /**
@@ -137,8 +150,8 @@ async function _fetchParsedToml(homeDomain) {
   const cached = _tomlCache.get(homeDomain);
   if (cached && cached.expiresAt > Date.now()) return cached.value;
 
-  const tomlUrl = await _validateHomeDomain(homeDomain);
-  const response = await _axios().get(tomlUrl, { timeout: 10_000 });
+  const toml = await _validateHomeDomain(homeDomain);
+  const response = await _axios(toml.resolvedIps).get(toml.url, { timeout: 10_000 });
   const text = response.data;
 
   let parsed;
@@ -272,7 +285,8 @@ async function sep10Authenticate(sep10Url, account, { homeDomain, signingKey, we
   }
 
   const StellarSdk = _stellar();
-  const ax = _axios();
+  const safeEndpoint = await _assertSafeUrl(sep10Url, 'WEB_AUTH_ENDPOINT');
+  const ax = _axios(safeEndpoint.resolvedIps);
 
   // 1. Fetch challenge
   const challengeResp = await ax.get(
@@ -416,8 +430,6 @@ async function initiateAnchorDeposit({ schoolId, studentId, anchorId }) {
   }
 
   const StellarSdk = _stellar();
-  const ax = _axios();
-
   // 1. Validate student exists.
   const student = await Student.findOne({ schoolId, studentId, deletedAt: null }).lean();
   if (!student) {
@@ -430,6 +442,8 @@ async function initiateAnchorDeposit({ schoolId, studentId, anchorId }) {
 
   // 3. Discover anchor endpoints and signing key from stellar.toml.
   const { sep10Url, sep24Url, signingKey, webAuthDomain } = await discoverAnchorEndpoints(homeDomain);
+  const safeSep24 = await _assertSafeUrl(sep24Url, 'TRANSFER_SERVER_SEP0024');
+  const ax = _axios(safeSep24.resolvedIps);
 
   // 4. Platform deposit account.
   const keypairSecret = process.env.ANCHOR_PLATFORM_KEYPAIR;
@@ -492,7 +506,8 @@ async function initiateAnchorDeposit({ schoolId, studentId, anchorId }) {
  * @returns {Promise<object>} SEP-24 transaction object
  */
 async function fetchAnchorTxStatus(sep24Url, anchorTxId, jwt) {
-  const resp = await _axios().get(
+  const safeSep24 = await _assertSafeUrl(sep24Url, 'TRANSFER_SERVER_SEP0024');
+  const resp = await _axios(safeSep24.resolvedIps).get(
     `${sep24Url}/transaction?id=${encodeURIComponent(anchorTxId)}`,
     { headers: { Authorization: `Bearer ${jwt}` }, timeout: 10_000 }
   );
