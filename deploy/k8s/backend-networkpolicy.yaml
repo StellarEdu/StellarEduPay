@@ -13,6 +13,14 @@ spec:
     - Egress
 
   ingress:
+    # Prometheus Operator scrapes backend metrics from the monitoring namespace.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+      ports:
+        - protocol: TCP
+          port: 5000
     # Allow inbound traffic from the ingress controller only.
     # Both selectors are in the same list entry (AND semantics): the source
     # pod must be in the ingress-nginx namespace AND carry the ingress-nginx
