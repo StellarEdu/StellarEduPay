@@ -401,9 +401,10 @@ async function sendTestEvent(req, res, next) {
 async function replayDelivery(req, res, next) {
   try {
     const schoolId = _callerSchoolId(req);
-    const delivery = await WebhookDelivery.findById(req.params.id).lean();
+    // Scope the query to the caller's schoolId — cross-tenant IDs and missing
+    // IDs both return 404, removing the existence side-channel. (#2200)
+    const delivery = await WebhookDelivery.findOne({ _id: req.params.id, schoolId }).lean();
     if (!delivery) return res.status(404).json({ error: 'Delivery not found', code: 'NOT_FOUND' });
-    if (delivery.schoolId !== schoolId) return res.status(403).json({ error: 'Forbidden', code: 'FORBIDDEN' });
 
     // Fetch the endpoint to get current URL + secret
     const endpoint = await WebhookEndpoint.findOne({ _id: delivery.endpointId, schoolId }).select('+secret');
@@ -411,10 +412,19 @@ async function replayDelivery(req, res, next) {
 
     const newDeliveryId = uuidv4();
 
+    // Preserve the original eventId and add replayOf so integrators can
+    // deduplicate replayed events. (#2200)
+    const originalEventId = delivery.eventId || delivery.deliveryId || String(delivery._id);
+    const replayPayload = {
+      ...(delivery.payload && typeof delivery.payload === 'object' ? delivery.payload : {}),
+      eventId: originalEventId,
+      replayOf: delivery.deliveryId || String(delivery._id),
+    };
+
     const result = await fireWebhook(
       endpoint.url,
       delivery.event,
-      delivery.payload,
+      replayPayload,
       endpoint.secret,
       newDeliveryId,
       delivery.endpointId,
@@ -427,7 +437,12 @@ async function replayDelivery(req, res, next) {
       performedBy: _performedBy(req),
       targetId: String(delivery._id),
       targetType: 'school',
-      details: { originalDeliveryId: delivery.deliveryId, newDeliveryId, success: result.success },
+      details: {
+        originalDeliveryId: delivery.deliveryId,
+        originalEventId,
+        newDeliveryId,
+        success: result.success,
+      },
     });
 
     return res.json({ success: result.success, deliveryId: newDeliveryId, statusCode: result.statusCode });
