@@ -621,6 +621,20 @@ const syncSkippedTotal = new client.Counter({
   registers: [registry],
 });
 
+const jobLastSuccessTimestampSeconds = new client.Gauge({
+  name: 'job_last_success_timestamp_seconds',
+  help: 'Unix timestamp of the last successful scheduled job run',
+  labelNames: ['job'],
+  registers: [registry],
+});
+
+const jobFailuresTotal = new client.Counter({
+  name: 'job_failures_total',
+  help: 'Number of failed scheduled job runs',
+  labelNames: ['job'],
+  registers: [registry],
+});
+
 // email_send_failures_total{category} — outbound transactional emails that
 // failed to send, grouped by purpose (invitation, password_reset, ...).
 // #2034: dispatch is fire-and-forget so failures are otherwise invisible
@@ -692,6 +706,8 @@ module.exports = {
   syncHorizonCallsTotal,
   syncHorizonCallsPerRun,
   syncSkippedTotal,
+  jobLastSuccessTimestampSeconds,
+  jobFailuresTotal,
   mongoConnectionState,
   mongoConnectionErrorsTotal,
   horizonPollBudgetRemaining,

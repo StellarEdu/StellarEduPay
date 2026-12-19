@@ -21,9 +21,6 @@ const SRC = path.join(__dirname, '..', 'src');
 const KNOWN_UNRESOLVED = new Set([
   'services/sessionStore.js -> ./authController',
   'services/paymentService.js -> ../config/stellar',
-  'services/consistencyScheduler.js -> ./scheduledJob',
-  'services/metricsRollupService.js -> ../utils/metrics',
-  'services/stuckPaymentReconciliation.js -> ../utils/scheduledJob',
   'services/__tests__/transactionPollingService.test.js -> ../fiatSnapshotService',
   'controllers/userController.js -> ../services/emailTemplateService',
 ]);

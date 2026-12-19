@@ -12,7 +12,7 @@ const { renderEmailTemplate } = require('../services/emailTemplateService');
 const { revokeAllUserSessions } = require('../services/sessionStore');
 const { validatePasswordPolicy } = require('../utils/passwordPolicy');
 const { maskEmail, hashIp } = require('../utils/piiRedaction');
-const { emailSendFailuresTotal } = require('../utils/metrics');
+const { emailSendFailuresTotal } = require('../metrics');
 
 // ── Password policy ────────────────────────────────────────────────────────────
 
