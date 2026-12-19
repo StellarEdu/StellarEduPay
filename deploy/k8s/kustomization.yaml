@@ -35,6 +35,7 @@ resources:
   - mongodb-networkpolicy.yaml
   - redis-networkpolicy.yaml
   - backend-service.yaml
+  - backend-servicemonitor.yaml
   - frontend-deployment.yaml
   - frontend-service.yaml
   - redis.yaml

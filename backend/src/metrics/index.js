@@ -659,11 +659,49 @@ function recordEmailSendFailure(category) {
   }
 }
 
+// csp_violations_total{directive} — Content-Security-Policy violations reported
+// by real browsers via /api/csp-report (legacy report-uri and the Reporting
+// API). #2202: this is the only signal for XSS attempts or third-party script
+// injection on the frontend, so it must be observable.
+const cspViolationsTotal = new client.Counter({
+  name: 'csp_violations_total',
+  help: 'Number of Content-Security-Policy violations reported by browsers, by violated directive',
+  labelNames: ['directive'],
+  registers: [registry],
+});
+
+// auth_refresh_reuse_detected_total{within_grace} — refresh-token reuse
+// detections (#2197). `within_grace="true"` means a consumed token was
+// presented inside the reuse grace window (typically a concurrent tab
+// refresh); `within_grace="false"` means the family was revoked.
+const authRefreshReuseDetectedTotal = new client.Counter({
+  name: 'auth_refresh_reuse_detected_total',
+  help: 'Number of refresh token reuse detections, labelled by whether they fell within the grace window',
+  labelNames: ['within_grace'],
+  registers: [registry],
+});
+
+/**
+ * Record a refresh-token reuse detection. Never throws — metrics must not
+ * break the auth path.
+ * @param {boolean} withinGrace whether the reuse fell inside the grace window
+ */
+function recordAuthRefreshReuseDetected(withinGrace) {
+  try {
+    authRefreshReuseDetectedTotal.inc({ within_grace: withinGrace ? 'true' : 'false' });
+  } catch {
+    // ignore metric errors
+  }
+}
+
 module.exports = {
   registry,
   buildInfoGauge,
   emailSendFailuresTotal,
   recordEmailSendFailure,
+  cspViolationsTotal,
+  authRefreshReuseDetectedTotal,
+  recordAuthRefreshReuseDetected,
   schoolWalletWarningGauge,
   syncHorizonCallsTotal,
   syncHorizonCallsPerRun,

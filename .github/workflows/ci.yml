@@ -52,13 +52,10 @@ jobs:
           fi
           echo "No truncated-file placeholders found"
 
-      - name: Fail on unresolved merge-conflict markers
-        run: |
-          if git grep -n -E '^(<<<<<<<|=======|>>>>>>>)($|[[:space:]])' -- '*.js' '*.jsx'; then
-            echo "::error::Found unresolved merge-conflict markers in JavaScript source"
-            exit 1
-          fi
-          echo "No unresolved merge-conflict markers found"
+      # A bare `=======` left by a half-resolved merge broke the frontend build
+      # and the backend boot (#2178). Catch every file type, not just .js.
+      - name: Fail on merge conflict markers
+        run: node scripts/check-conflict-markers.js
 
       - name: Install backend dependencies
         working-directory: backend

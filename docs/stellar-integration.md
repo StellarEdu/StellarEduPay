@@ -18,6 +18,7 @@ StellarEduPay uses the **Stellar Horizon API** to read blockchain transactions â
 - [School Wallet Funding Check](#school-wallet-funding-check)
 - [Retry Behaviour](#retry-behaviour)
 - [Verifying a Payment Independently](#verifying-a-payment-independently)
+- [Bank / Mobile-Money Deposits (SEP-24): Pay Context](#bank--mobile-money-deposits-sep-24-pay-context)
 
 ---
 
@@ -559,3 +560,33 @@ Any transaction can be verified on a public Stellar explorer without using this 
 - Mainnet: https://stellar.expert/explorer/public
 
 Search by transaction hash or the school wallet address to see the full on-chain record.
+
+---
+
+## Bank / Mobile-Money Deposits (SEP-24): Pay Context
+
+`POST /api/anchor/initiate` and `GET /api/anchor/status/:anchorTxId` make the
+backend work on the caller's behalf. It fetches the anchor's `stellar.toml`,
+runs a SEP-10 handshake signed with `ANCHOR_PLATFORM_KEYPAIR`, opens a real
+deposit at the anchor and polls it. So these endpoints are never fully
+anonymous. Each request must carry exactly one **pay context** (#2170,
+`backend/src/middleware/payContext.js`):
+
+| Pay context | How to send it |
+| --- | --- |
+| Signed pay link (#1937) | `X-Pay-Link-Token: <token>` header, or `payLinkToken` in the body |
+| Parent portal (#1637) | `X-Parent-Token: <token>` or `Authorization: Parent <token>` |
+
+The deposit is always created for the student **bound to the pay context**. A
+`studentId` in the body only selects among the students a parent token is
+linked to. It is never trusted on its own.
+
+| Response | When |
+| --- | --- |
+| `401 PAY_CONTEXT_REQUIRED` | no pay context was sent |
+| `401 PAY_CONTEXT_INVALID` | the pay link or parent token is invalid, expired or revoked (`reason` gives the underlying code) |
+| `400 PAY_CONTEXT_AMBIGUOUS` | both a pay link and a parent token were sent |
+| `403 PAY_CONTEXT_SCHOOL_MISMATCH` | the context belongs to a different school than `X-School-ID` |
+| `403 PAY_CONTEXT_STUDENT_MISMATCH` | the requested student is not bound to the context, or a parent token covers several students and none was chosen |
+
+All of these are returned before any outbound call to the anchor.

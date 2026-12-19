@@ -21,6 +21,15 @@ const { generateReconciliationReport } = require('../services/reconciliationServ
 const lock = require('../services/distributedLock');
 const { ADMIN_PAYMENT_STATUS_TRANSITIONS, PAYMENT_STATUS } = require('../constants/paymentStatus');
 const { parsePagination } = require('../utils/pagination');
+// #2183 — top-level imports so a missing export fails at boot, not per request.
+const {
+  getDeadLetterQueue,
+  getRetryQueueStatus,
+  getRetryBackend,
+  getDeadLetterJobSchoolId,
+  requeueDeadLetterJob,
+} = require('../config/retryQueueSetup');
+const retryService = require('../services/retryService');
 
 // TTL for the per-school distributed sync lock (60 s — long enough to complete
 // a full blockchain sync while short enough to auto-expire after a crash).
@@ -258,44 +267,91 @@ function isDlqCrossTenantViewer(req) {
  * @returns {boolean}
  */
 function jobBelongsToSchool(job, schoolId) {
-  return Boolean(job && job.data && String(job.data.schoolId) === String(schoolId));
+  const owner = getDeadLetterJobSchoolId(job);
+  return owner !== null && owner === String(schoolId);
+}
+
+/** Shape a MongoDB PendingVerification dead letter like a BullMQ DLQ job. */
+function toDlqJobFromPendingVerification(doc) {
+  return {
+    id: String(doc._id),
+    name: 'pending-verification',
+    data: {
+      schoolId: doc.schoolId,
+      txHash: doc.txHash,
+      studentId: doc.studentId,
+      attempts: doc.attempts,
+      lastAttemptAt: doc.lastAttemptAt,
+    },
+    failedReason: doc.lastError,
+  };
 }
 
 async function getDeadLetterJobs(req, res, next) {
   try {
-    const { getDeadLetterQueue } = require('../config/retryQueueSetup');
-    const queue = getDeadLetterQueue();
-    if (!queue) return res.json({ jobs: [], total: 0 });
-
     const { start, end } = parseDlqRange(req.query || {});
+    const pageSize = end - start + 1;
     const crossTenant = isDlqCrossTenantViewer(req);
     const schoolId = req.schoolId;
 
+    // A school caller with no resolved school sees nothing, never everything.
+    if (!crossTenant && !schoolId) return res.json({ jobs: [], total: 0, start, end });
+
+    // MongoDB retry backend (no Redis): dead letters are PendingVerification
+    // documents in the dead_letter state (#2183).
+    if (getRetryBackend() === 'mongodb') {
+      const result = await retryService.listDeadLetters({
+        limit: pageSize,
+        skip: start,
+        schoolId: crossTenant ? null : schoolId,
+      });
+      return res.json({
+        jobs: result.items.map(toDlqJobFromPendingVerification),
+        total: result.total,
+        start,
+        end,
+        backend: 'mongodb',
+      });
+    }
+
+    const queue = getDeadLetterQueue();
+    if (!queue) return res.json({ jobs: [], total: 0, start, end, backend: 'bullmq' });
+
+    // Dead-letter entries are added to the DLQ as plain jobs and nothing
+    // consumes that queue, so they sit in the waiting state; older entries may
+    // be failed or delayed. Scan all three.
+    //
     // The BullMQ dead-letter queue is global, so school callers must filter by
-    // job.data.schoolId. Scan in batches until the requested page is filled or
+    // the job's schoolId. Scan in batches until the requested page is filled or
     // the queue is exhausted, so a school's jobs are not hidden behind other
     // schools' failures.
+    const states = ['waiting', 'delayed', 'failed'];
     const scanBatch = DLQ_MAX_PAGE_SIZE;
     const jobs = [];
     let total = 0;
     let offset = 0;
-    let exhausted = false;
 
-    while (!exhausted && jobs.length <= end) {
-      const batch = await queue.getFailed(offset, offset + scanBatch - 1);
+    while (jobs.length < pageSize) {
+      const batch = await queue.getJobs(states, offset, offset + scanBatch - 1, false);
       if (!batch || batch.length === 0) break;
       for (const job of batch) {
+        if (!job) continue;
         if (!crossTenant && !jobBelongsToSchool(job, schoolId)) continue;
-        if (total >= start && jobs.length <= end) {
-          jobs.push({ id: job.id, name: job.name, data: job.data, failedReason: job.failedReason });
+        if (total >= start && jobs.length < pageSize) {
+          jobs.push({
+            id: job.id,
+            name: job.name,
+            data: job.data,
+            failedReason: job.failedReason || (job.data && job.data.error) || null,
+          });
         }
         total += 1;
       }
       offset += batch.length;
-      if (batch.length < scanBatch) exhausted = true;
+      if (batch.length < scanBatch) break;
     }
 
-    res.json({ jobs, total, start, end });
+    res.json({ jobs, total, start, end, backend: 'bullmq' });
   } catch (err) {
     next(err);
   }
@@ -303,27 +359,57 @@ async function getDeadLetterJobs(req, res, next) {
 
 async function retryDeadLetterJob(req, res, next) {
   try {
-    const { getDeadLetterQueue } = require('../config/retryQueueSetup');
-    const { jobId } = req.params;
+    const jobId = req.params.id || req.params.jobId;
+    const crossTenant = isDlqCrossTenantViewer(req);
+
+    if (getRetryBackend() === 'mongodb') {
+      // 404 (not 400/403) for malformed ids and other schools' entries, so
+      // ids are not enumerable across tenants.
+      if (!mongoose.isValidObjectId(jobId)) {
+        return res.status(404).json({ error: 'Job not found', code: 'NOT_FOUND' });
+      }
+      const doc = await retryService.getPendingVerification(jobId);
+      if (!doc || doc.status !== 'dead_letter') {
+        return res.status(404).json({ error: 'Job not found', code: 'NOT_FOUND' });
+      }
+      if (!crossTenant && String(doc.schoolId) !== String(req.schoolId)) {
+        return res.status(404).json({ error: 'Job not found', code: 'NOT_FOUND' });
+      }
+      const updated = await retryService.redriveDeadLetter(jobId);
+      if (!updated) return res.status(404).json({ error: 'Job not found', code: 'NOT_FOUND' });
+      return res.json({ message: 'Job queued for retry', jobId, backend: 'mongodb' });
+    }
+
     const queue = getDeadLetterQueue();
     if (!queue) return res.status(503).json({ error: 'Retry queue unavailable', code: 'SERVICE_UNAVAILABLE' });
     const job = await queue.getJob(jobId);
     // Return 404 (not 403) for another school's job so job ids are not
     // enumerable across tenants.
     if (!job) return res.status(404).json({ error: 'Job not found', code: 'NOT_FOUND' });
-    if (!isDlqCrossTenantViewer(req) && !jobBelongsToSchool(job, req.schoolId)) {
+    if (!crossTenant && !jobBelongsToSchool(job, req.schoolId)) {
       return res.status(404).json({ error: 'Job not found', code: 'NOT_FOUND' });
     }
-    await job.retry();
-    res.json({ message: 'Job queued for retry', jobId });
+    const result = await requeueDeadLetterJob(job);
+    res.json({
+      message: 'Job queued for retry',
+      jobId,
+      retryJobId: result.jobId,
+      status: result.status,
+      backend: 'bullmq',
+    });
   } catch (err) {
+    if (err && err.code === 'SERVICE_UNAVAILABLE') {
+      return res.status(503).json({ error: err.message, code: 'SERVICE_UNAVAILABLE' });
+    }
+    if (err && err.code === 'VALIDATION_ERROR') {
+      return res.status(422).json({ error: err.message, code: 'VALIDATION_ERROR' });
+    }
     next(err);
   }
 }
 
 async function getQueueJobStatus(req, res, next) {
   try {
-    const { getRetryQueueStatus } = require('../config/retryQueueSetup');
     const status = await getRetryQueueStatus();
     res.json(status || { available: false });
   } catch (err) {

@@ -24,7 +24,6 @@ const EMPTY_FORM = {
 // Currencies a fee can be denominated in. Mirrors the backend's accepted
 // assets plus ISO fiat codes; the school default is used when unset.
 const FEE_CURRENCY_OPTIONS = ["XLM", "USDC", "USD", "EUR", "GBP", "NGN", "KES"];
-=======
 
 // ── Main page ─────────────────────────────────────────────────────────────────
 

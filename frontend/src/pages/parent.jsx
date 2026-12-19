@@ -3,10 +3,9 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/router";
 import { useTranslation } from "react-i18next";
 import {
+  clearLegacyParentToken,
   createParentApi,
   exchangeParentToken,
-  loadParentToken,
-  saveParentToken,
 } from "../services/parentApi";
 import { getErrorMessage } from "../utils/errorMessages";
 import styles from "../styles/parent.module.css";
@@ -17,8 +16,8 @@ import styles from "../styles/parent.module.css";
 // CDN logs; on first load it is read from window.location.hash, stripped with
 // history.replaceState and exchanged for a short-lived session (HttpOnly
 // cookie scoped to /api/parent) so the long-lived token is used only once per
-// device. The session token is kept in sessionStorage as a fallback and sent
-// only in the X-Parent-Token header.
+// device. Nothing is kept in script-readable storage: every API call is
+// authenticated by the HttpOnly cookie alone (#2186).
 
 // Read the magic token from the URL fragment (#token=…) and remove it from the
 // address bar without adding a history entry.
@@ -301,29 +300,26 @@ function StudentCard({ api, student, t, onDispute, onPreferenceChange }) {
 export default function ParentPortalPage() {
   const router = useRouter();
   const { t } = useTranslation();
-  // null = not yet read from the link / session storage
-  const [token, setToken] = useState(null);
+  // false until the magic link (if any) has been exchanged for a session cookie
+  const [ready, setReady] = useState(false);
   const [state, setState] = useState({ status: "loading", data: null, error: "" });
   const [disputePayment, setDisputePayment] = useState(null);
 
   // Exchange the magic token from the fragment for a short-lived session and
-  // move it out of the URL; otherwise fall back to the stored session token.
+  // move it out of the URL; otherwise rely on an existing session cookie.
   useEffect(() => {
     if (!router.isReady) return;
     let cancelled = false;
+    clearLegacyParentToken();
     const fromHash = readAndStripHashToken();
     if (fromHash) {
       exchangeParentToken(fromHash)
-        .then((sessionToken) => {
-          if (cancelled) return;
-          saveParentToken(sessionToken);
-          setToken(sessionToken);
+        .then(() => {
+          if (!cancelled) setReady(true);
         })
         .catch((err) => {
           if (cancelled) return;
           const body = err.response?.data || {};
-          saveParentToken("");
-          setToken("");
           setState({
             status: "error",
             data: null,
@@ -331,37 +327,37 @@ export default function ParentPortalPage() {
           });
         });
     } else {
-      setToken(loadParentToken());
+      setReady(true);
     }
     return () => {
       cancelled = true;
     };
   }, [router.isReady]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const api = useMemo(() => (token ? createParentApi(token) : null), [token]);
+  const api = useMemo(() => createParentApi(), []);
 
   const load = useCallback(async () => {
-    if (token === null) return;
-    if (!token) {
-      setState({ status: "missing", data: null, error: "" });
-      return;
-    }
+    if (!ready) return;
     setState((s) => ({ ...s, status: "loading" }));
     try {
       const { data } = await api.get("/parent/me");
       setState({ status: "ready", data, error: "" });
     } catch (err) {
       const body = err.response?.data || {};
-      if (err.response?.status === 401) saveParentToken("");
+      // No cookie and no link: the parent simply has not opened their link here.
+      if (err.response?.status === 401 && body.code === "PARENT_TOKEN_MISSING") {
+        setState({ status: "missing", data: null, error: "" });
+        return;
+      }
       setState({ status: "error", data: null, error: body.error || getErrorMessage(body.code, body.error) });
     }
-  }, [token, api]);
+  }, [ready, api]);
 
   useEffect(() => {
-    // Wait until the token has been resolved (null = still reading the link).
-    if (token === null) return;
+    // Wait until the magic link (if any) has been exchanged.
+    if (!ready) return;
     load();
-  }, [load, token]);
+  }, [load, ready]);
 
   function handlePreferenceChange(studentId, preferences) {
     setState((s) => ({

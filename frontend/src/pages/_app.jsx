@@ -5,6 +5,7 @@ import "../styles/globals.css";
 import Navbar from "../components/Navbar";
 import RouteShell from "../components/RouteShell";
 import ErrorBoundary from "../components/ErrorBoundary";
+import StepUpPrompt from "../components/StepUpPrompt";
 import { AdminAuthProvider } from "../hooks/AdminAuthContext";
 import i18n, { SUPPORTED_LOCALES } from "../i18n";
 import { ADMIN_ROUTES } from "../config/navigation";
@@ -104,6 +105,8 @@ export default function MyApp({ Component, pageProps }) {
             <Component {...pageProps} />
           </RouteShell>
         </ErrorBoundary>
+        {/* #2171 — password re-confirmation for STEP_UP_REQUIRED responses. */}
+        <StepUpPrompt />
       </ThemeContext.Provider>
     </AdminAuthProvider>
   );

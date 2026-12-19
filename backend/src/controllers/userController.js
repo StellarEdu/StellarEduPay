@@ -11,7 +11,7 @@ const { sendEmail } = require('../services/email');
 const { renderEmailTemplate } = require('../services/emailTemplateService');
 const { revokeAllUserSessions } = require('../services/sessionStore');
 const { validatePasswordPolicy } = require('../utils/passwordPolicy');
-const { maskEmail } = require('../utils/piiRedaction');
+const { maskEmail, hashIp } = require('../utils/piiRedaction');
 const { emailSendFailuresTotal } = require('../metrics');
 
 // ── Password policy ────────────────────────────────────────────────────────────
@@ -619,11 +619,12 @@ async function requestPasswordReset(req, res) {
   const resetExpires = new Date(Date.now() + 60 * 60 * 1000); // 1 hour
 
   // Overwrite any existing reset token so only one is active at a time.
+  // Store only a hashed requester IP (never the raw address) per docs/privacy.md.
   await User.findByIdAndUpdate(user._id, {
     $set: {
       resetToken: resetTokenHash,
       resetExpires,
-      resetRequestIp: req.ip,
+      resetRequestIp: hashIp(req.ip),
     },
   });
 
@@ -648,9 +649,9 @@ async function requestPasswordReset(req, res) {
     performedBy: user._id.toString(),
     targetId: user._id.toString(),
     targetType: 'user',
-    details: { email: normalizedEmail, ip: req.ip },
+    details: { email: normalizedEmail, ip: hashIp(req.ip) },
     result: 'success',
-    ipAddress: req.ip,
+    ipAddress: hashIp(req.ip),
     userAgent: req.headers?.['user-agent'],
   });
 
@@ -679,6 +680,13 @@ async function resetPassword(req, res) {
   });
 
   if (!user) {
+    // Clear any stale reset metadata (including the hashed requester IP) for
+    // expired tokens so abandoned requests do not retain it indefinitely.
+    await User.updateOne(
+      { resetToken: tokenHash, resetExpires: { $lte: new Date() } },
+      { $unset: { resetToken: '', resetExpires: '', resetRequestIp: '' } }
+    ).catch(() => {});
+
     return res.status(400).json({
       error: 'Invalid or expired reset token.',
       code: 'INVALID_TOKEN',

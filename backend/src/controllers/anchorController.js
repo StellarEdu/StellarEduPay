@@ -12,9 +12,9 @@ const {
   resolveAnchorConfig,
   listAnchorsForSchool,
   discoverAnchorEndpoints,
-  getCachedSep10Jwt,
+  getAnchorJwt,
 } = require('../services/anchorService');
-const { query } = require('../config/database');
+const { validateWebhookUrl } = require('../utils/validateWebhookUrl');
 
 /**
  * GET /api/anchor/anchors
@@ -38,32 +38,35 @@ async function listAnchors(req, res, next) {
 
 /**
  * POST /api/anchor/initiate
- * Body: { studentId, anchorId }
+ * Body: { anchorId, studentId? }
  * Returns: { interactiveUrl, anchorTxId }
+ *
+ * The student always comes from req.payContext, set by requirePayContext
+ * (#2170). A body studentId is only a selector, already checked against the
+ * context by the middleware; it is never trusted on its own.
  */
 async function initiateDeposit(req, res, next) {
   try {
-    const { studentId, anchorId } = req.body;
-    if (!studentId || !anchorId) {
+    const studentId = req.payContext && req.payContext.studentId;
+    if (!studentId) {
+      return res.status(401).json({
+        error: 'A pay link or parent portal session is required to start a payment.',
+        code: 'PAY_CONTEXT_REQUIRED',
+      });
+    }
+
+    const { anchorId } = req.body || {};
+    if (!anchorId) {
       return res.status(400).json({
-        error: 'studentId and anchorId are required',
+        error: 'anchorId is required',
         code: 'VALIDATION_ERROR',
       });
     }
 
-    // Validate the student exists (and belongs to this school) before doing
-    // any outbound work against the anchor.
-    const studentResult = await query(
-      'SELECT id FROM students WHERE id = $1 AND school_id = $2',
-      [studentId, req.schoolId],
-    );
-    if (!studentResult.rows.length) {
-      return res.status(400).json({
-        error: 'Unknown studentId',
-        code: 'VALIDATION_ERROR',
-      });
-    }
-
+    // initiateAnchorDeposit checks that the student exists in this school
+    // (tenant-scoped Student.findOne, excluding soft-deleted records) before
+    // any outbound work against the anchor, and throws NOT_FOUND otherwise.
+    // This app is MongoDB-only: there is no SQL database to query (#2187).
     const result = await initiateAnchorDeposit({
       schoolId: req.schoolId,
       studentId,
@@ -96,7 +99,7 @@ async function getDepositStatus(req, res, next) {
     // Reuse the cached SEP-10 JWT (refreshed only when it expires) instead of
     // running a full handshake on every status poll.
     const anchor = await resolveAnchorConfig(req.schoolId, anchorId);
-    const { sep10Url, sep24Url } = await discoverAnchorEndpoints(anchor.homeDomain);
+    const { sep10Url, sep24Url, signingKey, webAuthDomain } = await discoverAnchorEndpoints(anchor.homeDomain);
 
     const StellarSdk = require('@stellar/stellar-sdk');
     const keypairSecret = process.env.ANCHOR_PLATFORM_KEYPAIR;
@@ -108,7 +111,11 @@ async function getDepositStatus(req, res, next) {
     }
     const platformPublicKey = StellarSdk.Keypair.fromSecret(keypairSecret).publicKey();
 
-    const jwt = await getCachedSep10Jwt(sep10Url, platformPublicKey);
+    const jwt = await getAnchorJwt(sep10Url, platformPublicKey, {
+      homeDomain: anchor.homeDomain,
+      signingKey,
+      webAuthDomain,
+    });
 
     const anchorTx = await fetchAnchorTxStatus(sep24Url, anchorTxId, jwt);
 

@@ -1,5 +1,6 @@
 import axios from "axios";
 import { createRefreshHandler } from "./authRefresh";
+import { createStepUpHandler } from "./stepUp";
 import { API_BASE_URL, apiUrl } from "../config/apiBase";
 
 const TIMEOUT_MS = parseInt(process.env.NEXT_PUBLIC_REQUEST_TIMEOUT_MS || "15000", 10);
@@ -98,7 +99,19 @@ const onResponseRejected = createRefreshHandler({
   isAuthUrl: (url) => url.includes("/auth/"),
 });
 
-api.interceptors.response.use((response) => response, onResponseRejected);
+// #2171: answer 401 STEP_UP_REQUIRED by prompting for the password (and TOTP
+// code), exchanging it for a step-up token and replaying the request once.
+// Everything else goes to the refresh handler.
+const onStepUpRequired = createStepUpHandler({
+  requestStepUp: ({ password, mfaCode }) =>
+    api.post("/auth/step-up", { password, ...(mfaCode ? { mfaCode } : {}) }),
+  retry: (config) => api(config),
+});
+
+api.interceptors.response.use(
+  (response) => response,
+  (error) => onStepUpRequired(error) || onResponseRejected(error)
+);
 
 // Export the bare axios instance as the default so callers that need ad-hoc
 // requests (e.g. login.jsx) can use api.post('/auth/login', data) without
@@ -116,23 +129,23 @@ export const getStudents = (page = 1, limit = 20, { search, status, className } 
     },
     signal,
   });
-export const getStudent = (studentId, { signal } = {}) => api.get(`/students/${studentId}`, { signal });
+export const getStudent = (studentId, { signal } = {}) => api.get(`/students/${encodeURIComponent(studentId)}`, { signal });
 // Public endpoint: returns only masked student info (maskedName, class).
 // Does NOT require admin authentication — safe to call from the pay-fees page.
 export const getPublicStudent = (studentId, { signal } = {}) =>
-  api.get(`/students/public/${studentId}`, { signal });
+  api.get(`/students/public/${encodeURIComponent(studentId)}`, { signal });
 export const registerStudent = (data) => api.post("/students", data);
 export const updateStudent = (studentId, data) => api.patch(`/students/${encodeURIComponent(studentId)}`, data);
 export const getPaymentSummary = () => api.get("/payments/summary");
-export const getPaymentInstructions = (studentId, { signal } = {}) => api.get(`/payments/instructions/${studentId}`, { signal });
-export const getStudentPayments = (studentId, { signal } = {}) => api.get(`/payments/${studentId}`, { signal });
+export const getPaymentInstructions = (studentId, { signal } = {}) => api.get(`/payments/instructions/${encodeURIComponent(studentId)}`, { signal });
+export const getStudentPayments = (studentId, { signal } = {}) => api.get(`/payments/${encodeURIComponent(studentId)}`, { signal });
 // #1938 — settlement-wallet readiness (owner / super-admin).
 export const getWalletHealth = (schoolId, { signal } = {}) => api.get(`/schools/${encodeURIComponent(schoolId)}/wallet-health`, { signal });
 // #1937 — signed pay links. The public lookup is authorised by the token alone.
 export const getPayLinkInstructions = (token, { signal } = {}) => api.get(`/pay/${encodeURIComponent(token)}`, { signal });
 export const issuePayLink = (studentId, data = {}) => api.post(`/students/${encodeURIComponent(studentId)}/pay-link`, data);
 export const revokePayLinks = (studentId) => api.post(`/students/${encodeURIComponent(studentId)}/pay-link/revoke`);
-export const getStudentBalance  = (studentId, { signal } = {}) => api.get(`/payments/balance/${studentId}`, { signal });
+export const getStudentBalance  = (studentId, { signal } = {}) => api.get(`/payments/balance/${encodeURIComponent(studentId)}`, { signal });
 // Issue #1762: /payments/verify is protected by the idempotency middleware.
 // Use a deterministic key derived from the txHash so retrying the same
 // verification replays the cached result instead of re-processing, while a
@@ -141,7 +154,7 @@ export const verifyPayment = (txHash) =>
   api.post(
     "/payments/verify",
     { txHash },
-    { headers: { "Idempotency-Key": `verify:${txHash}` } }
+    { headers: { "Idempotency-Key": `verify:${encodeURIComponent(txHash)}` } }
   );
 // Issue #1762: /payments/intent also requires an Idempotency-Key. Callers
 // should generate one per logical action (e.g. with generateIdempotencyKey())
@@ -157,7 +170,7 @@ export const syncPayments = () => api.post("/payments/sync");
 export const getSyncStatus = () => api.get("/payments/sync/status");
 export const getFeeStructures = () => api.get("/fees");
 export const createFeeStructure = (data) => api.post("/fees", data);
-export const getFeeByClass = (className) => api.get(`/fees/${className}`);
+export const getFeeByClass = (className) => api.get(`/fees/${encodeURIComponent(className)}`);
 export const deleteFeeStructure = (className) => api.delete(`/fees/${encodeURIComponent(className)}`);
 
 // Reports
@@ -177,16 +190,16 @@ export const getConversionRates = () => api.get("/payments/rates");
 // Disputes
 export const flagDispute = (data) => api.post("/disputes", data);
 export const getDisputes = (params = {}) => api.get("/disputes", { params });
-export const getDisputeById = (id) => api.get(`/disputes/${id}`);
+export const getDisputeById = (id) => api.get(`/disputes/${encodeURIComponent(id)}`);
 export const resolveDispute = (id, data) =>
-  api.patch(`/disputes/${id}/resolve`, data);
+  api.patch(`/disputes/${encodeURIComponent(id)}/resolve`, data);
 
 // Refunds
-export const initiateRefund = (txHash, data) => api.post(`/payments/${txHash}/refund`, data);
-export const approveRefund = (refundId, data) => api.post(`/payments/refunds/${refundId}/approve`, data);
-export const rejectRefund = (refundId, { reason } = {}) => api.post(`/payments/refunds/${refundId}/reject`, { reason });
-export const completeRefund = (refundId, { refundTxHash } = {}) => api.post(`/payments/refunds/${refundId}/complete`, { refundTxHash });
-export const getPaymentRefunds = (txHash) => api.get(`/payments/${txHash}/refunds`);
+export const initiateRefund = (txHash, data) => api.post(`/payments/${encodeURIComponent(txHash)}/refund`, data);
+export const approveRefund = (refundId, data) => api.post(`/payments/refunds/${encodeURIComponent(refundId)}/approve`, data);
+export const rejectRefund = (refundId, { reason } = {}) => api.post(`/payments/refunds/${encodeURIComponent(refundId)}/reject`, { reason });
+export const completeRefund = (refundId, { refundTxHash } = {}) => api.post(`/payments/refunds/${encodeURIComponent(refundId)}/complete`, { refundTxHash });
+export const getPaymentRefunds = (txHash) => api.get(`/payments/${encodeURIComponent(txHash)}/refunds`);
 export const getSchoolRefunds = (params = {}) => api.get("/payments/refunds/school/list", { params });
 
 // Audit logs
@@ -203,25 +216,25 @@ export const getFeeAdjustmentRules = (schoolId) =>
 export const createFeeAdjustmentRule = (data, schoolId) =>
   api.post("/fee-adjustments", data, { headers: { "X-School-ID": schoolId } });
 export const updateFeeAdjustmentRule = (id, data, schoolId) =>
-  api.put(`/fee-adjustments/${id}`, data, { headers: { "X-School-ID": schoolId } });
+  api.put(`/fee-adjustments/${encodeURIComponent(id)}`, data, { headers: { "X-School-ID": schoolId } });
 export const deleteFeeAdjustmentRule = (id, schoolId) =>
-  api.delete(`/fee-adjustments/${id}`, { headers: { "X-School-ID": schoolId } });
+  api.delete(`/fee-adjustments/${encodeURIComponent(id)}`, { headers: { "X-School-ID": schoolId } });
 
 // School settings
-export const getSchool = (slug) => api.get(`/schools/${slug}`);
-export const updateSchool = (slug, data) => api.patch(`/schools/${slug}`, data);
+export const getSchool = (slug) => api.get(`/schools/${encodeURIComponent(slug)}`);
+export const updateSchool = (slug, data) => api.patch(`/schools/${encodeURIComponent(slug)}`, data);
 export const listSchools = () => api.get('/schools');
 
 // User management
 export const createUser = (data) => api.post('/admin/users', data);
 export const listUsers = (params = {}) => api.get('/admin/users', { params });
-export const getUser = (userId) => api.get(`/admin/users/${userId}`);
-export const updateUser = (userId, data) => api.patch(`/admin/users/${userId}`, data);
-export const deleteUser = (userId) => api.delete(`/admin/users/${userId}`);
+export const getUser = (userId) => api.get(`/admin/users/${encodeURIComponent(userId)}`);
+export const updateUser = (userId, data) => api.patch(`/admin/users/${encodeURIComponent(userId)}`, data);
+export const deleteUser = (userId) => api.delete(`/admin/users/${encodeURIComponent(userId)}`);
 
-export const createSchoolUser = (schoolId, data) => api.post(`/schools/${schoolId}/users`, data);
-export const listSchoolUsers = (schoolId) => api.get(`/schools/${schoolId}/users`);
-export const updateSchoolUser = (schoolId, userId, data) => api.patch(`/schools/${schoolId}/users/${userId}`, data);
+export const createSchoolUser = (schoolId, data) => api.post(`/schools/${encodeURIComponent(schoolId)}/users`, data);
+export const listSchoolUsers = (schoolId) => api.get(`/schools/${encodeURIComponent(schoolId)}/users`);
+export const updateSchoolUser = (schoolId, userId, data) => api.patch(`/schools/${encodeURIComponent(schoolId)}/users/${encodeURIComponent(userId)}`, data);
 
 export const setPassword = (data) => api.post('/users/set-password', data);
 export const requestPasswordReset = (data) => api.post('/users/request-password-reset', data);
@@ -229,24 +242,34 @@ export const resetPassword = (data) => api.post('/users/reset-password', data);
 
 // Payment plans
 export const createPaymentPlan = (studentId, data) =>
-  api.post(`/payment-plans/${studentId}`, data);
+  api.post(`/payment-plans/${encodeURIComponent(studentId)}`, data);
 export const getPaymentPlan = (studentId, { signal } = {}) =>
-  api.get(`/payment-plans/${studentId}`, { signal });
+  api.get(`/payment-plans/${encodeURIComponent(studentId)}`, { signal });
 export const updateInstallment = (studentId, installmentIndex, data) =>
-  api.patch(`/payment-plans/${studentId}/installment/${installmentIndex}`, data);
+  api.patch(`/payment-plans/${encodeURIComponent(studentId)}/installment/${installmentIndex}`, data);
 export const cancelPaymentPlan = (studentId) =>
-  api.delete(`/payment-plans/${studentId}`);
+  api.delete(`/payment-plans/${encodeURIComponent(studentId)}`);
 
 // ── SEP-24 Anchor payments (Issue #1571) ──────────────────────────────────────
 export const listAnchors = () =>
   api.get('/anchor/anchors');
 
-export const initiateAnchorDeposit = (data) =>
-  api.post('/anchor/initiate', data);
+// #2170: the anchor endpoints need a pay context, either the signed pay-link
+// token or the parent-portal token. The backend uses the student bound to
+// that context.
+function payContextHeaders({ payLinkToken, parentToken } = {}) {
+  if (payLinkToken) return { "X-Pay-Link-Token": payLinkToken };
+  if (parentToken) return { "X-Parent-Token": parentToken };
+  return {};
+}
 
-export const getAnchorDepositStatus = (anchorTxId, sep24Url, anchorId) =>
+export const initiateAnchorDeposit = (data, payContext) =>
+  api.post('/anchor/initiate', data, { headers: payContextHeaders(payContext) });
+
+export const getAnchorDepositStatus = (anchorTxId, sep24Url, anchorId, payContext) =>
   api.get(`/anchor/status/${encodeURIComponent(anchorTxId)}`, {
     params: { sep24Url, anchorId },
+    headers: payContextHeaders(payContext),
   });
 
 // Restored from 0062de7 (#1789): the merge of #1668 dropped these helpers, which
@@ -332,8 +355,8 @@ export const getSourceValidationRules = (schoolId) =>
 export const createSourceValidationRule = (data, schoolId) =>
   api.post("/source-rules", data, { headers: { "X-School-ID": schoolId } });
 export const deleteSourceValidationRule = (id, schoolId) =>
-  api.delete(`/source-rules/${id}`, { headers: { "X-School-ID": schoolId } });
+  api.delete(`/source-rules/${encodeURIComponent(id)}`, { headers: { "X-School-ID": schoolId } });
 
 // Number of students a fee adjustment rule would affect (backend: /fee-adjustments/:id/affected-count).
 export const getFeeAdjustmentAffectedCount = (id, schoolId) =>
-  api.get(`/fee-adjustments/${id}/affected-count`, { headers: { "X-School-ID": schoolId } });
+  api.get(`/fee-adjustments/${encodeURIComponent(id)}/affected-count`, { headers: { "X-School-ID": schoolId } });
