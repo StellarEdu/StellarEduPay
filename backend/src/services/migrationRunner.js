@@ -5,6 +5,16 @@ const Migration = require('../models/migrationModel');
 const MIGRATIONS_DIR = path.join(__dirname, '../../migrations');
 
 /**
+ * The native driver Db handle of the application's connection. The caller
+ * (scripts/migrate.js, app startup) must have awaited database.connect()
+ * first; getConnection() throws a clear error otherwise (#2184).
+ */
+function getDb() {
+  const databaseConfig = require('../config/database');
+  return databaseConfig.getConnection().db;
+}
+
+/**
  * Run all pending migrations in version order.
  *
  * Distributed locking strategy
@@ -44,12 +54,7 @@ async function runMigrations(_require = require, _db = null) {
   }
 
   // Get database handle if not injected (normal operation)
-  let db = _db;
-  if (!db) {
-    const databaseConfig = require('../config/database');
-    const connection = databaseConfig.getConnection();
-    db = connection.db;
-  }
+  const db = _db || getDb();
 
   const files = fs.readdirSync(MIGRATIONS_DIR)
     .filter(f => f.endsWith('.js'))
@@ -162,12 +167,7 @@ async function rollback(_require = require, _db = null) {
   }
 
   // Get database handle if not injected (normal operation)
-  let db = _db;
-  if (!db) {
-    const databaseConfig = require('../config/database');
-    const connection = databaseConfig.getConnection();
-    db = connection.db;
-  }
+  const db = _db || getDb();
 
   // Find the matching file by version string
   const files = fs.existsSync(MIGRATIONS_DIR)
@@ -217,12 +217,8 @@ async function checkSchemaVersion(_require = require, _db = null) {
     );
   }
 
-  let db = _db;
-  if (!db) {
-    const databaseConfig = require('../config/database');
-    const connection = databaseConfig.getConnection();
-    db = connection.db;
-  }
+  // Get database handle if not injected (normal operation)
+  const db = _db || getDb();
 
   const expected = fs.readdirSync(MIGRATIONS_DIR)
     .filter(f => f.endsWith('.js'))

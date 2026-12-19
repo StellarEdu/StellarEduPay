@@ -692,11 +692,29 @@ async function initializeQueue() {
   }
 }
 
+/**
+ * The dead-letter Queue instance, or null when it has not been created (queue
+ * not initialized, or DLQ_ENABLED=false). Never creates a Redis connection.
+ */
+function getDeadLetterQueue() {
+  return deadLetterQueue || null;
+}
+
+/**
+ * The main transaction-retry Queue instance, or null when not initialized.
+ * Never creates a Redis connection.
+ */
+function getTransactionRetryQueue() {
+  return transactionRetryQueue || null;
+}
+
 module.exports = {
   initializeQueue,
   addTransactionToRetryQueue,
   getQueueStats,
   getDLQStats,
+  getDeadLetterQueue,
+  getTransactionRetryQueue,
   calculateBackoffDelay,
   shutdownQueue,
   config,

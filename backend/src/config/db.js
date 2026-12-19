@@ -16,6 +16,9 @@ const env = (name, fallback) => process.env[name] || fallback;
 const intEnv = (name, fallback) => parseInt(env(name, fallback), 10);
 
 const db = {
+  // Connection string. Required; database.connect() refuses to run without it.
+  mongoUri: env('MONGO_URI', ''),
+
   // Connection pool. MONGODB_POOL_SIZE is canonical; DB_MAX_POOL_SIZE is accepted for compatibility.
   maxPoolSize: parseInt(process.env.MONGODB_POOL_SIZE || process.env.DB_MAX_POOL_SIZE || '20', 10),
   minPoolSize: intEnv('DB_MIN_POOL_SIZE', '10'),
