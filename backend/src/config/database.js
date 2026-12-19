@@ -226,7 +226,10 @@ function sleep(ms) {
 
 // ── Main Connection Function ────────────────────────────────────────────────────
 async function connect() {
-  const MONGO_URI = config.mongoUri;
+  // #2184 — ./db exports { db }, so the old `config.mongoUri` was always
+  // undefined and connect() always threw. Read the environment at call time
+  // first, in case it was set after this module loaded.
+  const MONGO_URI = process.env.MONGO_URI || config.db.mongoUri;
   
   if (!MONGO_URI) {
     throw new Error('MONGO_URI environment variable is required');
@@ -283,11 +286,32 @@ function getConnectionState() {
   return { ...connectionState };
 }
 
+// ── Get Connection ──────────────────────────────────────────────────────────────
+/**
+ * The live mongoose connection, for callers that need the raw driver handle
+ * (`getConnection().db`), such as the migration runner (#2184).
+ *
+ * Throws when connect() has not completed, so a caller fails with a clear
+ * message instead of a TypeError on `undefined.collection(...)`.
+ *
+ * @returns {import('mongoose').Connection}
+ */
+function getConnection() {
+  const connection = mongoose.connection;
+  if (!connection || connection.readyState !== 1 || !connection.db) {
+    throw new Error(
+      '[MongoDB] No open database connection. Call and await connect() before getConnection().',
+    );
+  }
+  return connection;
+}
+
 // ── Exports ─────────────────────────────────────────────────────────────────────
 module.exports = {
   connect,
   disconnect,
   healthCheck,
+  getConnection,
   getConnectionState,
   POOL_CONFIG,
   RETRY_CONFIG,
