@@ -777,24 +777,8 @@ async function getRefundsByPayment(schoolId, originalTxHash) {
 async function getRefundsBySchool(schoolId, status = null) {
   const query = { schoolId };
   if (status) query.status = status;
-
-  const refunds = await Refund.find(query).sort({ createdAt: -1 }).lean();
-  if (!refunds.length) return refunds;
-
-  const txHashes = refunds.map((r) => r.originalTxHash);
-  const payments = await Payment.find({ schoolId, txHash: { $in: txHashes } })
-    .select('txHash assetCode feeCurrency')
-    .lean();
-
-  const paymentMap = new Map(payments.map((p) => [p.txHash, p]));
-
-  return refunds.map((r) => ({
-    ...r,
-    assetCode: paymentMap.get(r.originalTxHash)?.assetCode || null,
-    feeCurrency: paymentMap.get(r.originalTxHash)?.feeCurrency || null,
-  }));
+  return Refund.find(query).sort({ createdAt: -1 }).lean();
 }
-
 
 module.exports = {
   initiateRefund,
