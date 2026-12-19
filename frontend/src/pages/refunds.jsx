@@ -5,15 +5,14 @@ import { IconAlertTriangle, IconCheck, IconChevronLeft, IconChevronRight } from 
 import PageHero from "../components/PageHero";
 import { useTranslation } from "react-i18next";
 import { usePermissions } from "../hooks/usePermissions";
-import { formatCurrency } from "../utils/formatCurrency";
 
 const STATUS_META = {
-  approval_pending: { cls: "badge-warning", labelKey: "status.refund.approval_pending", color: "var(--warning)" },
-  pending: { cls: "badge-info", labelKey: "status.refund.pending", color: "var(--info)" },
-  submitted: { cls: "badge-primary", labelKey: "status.refund.submitted", color: "var(--primary)" },
-  confirmed: { cls: "badge-success", labelKey: "status.refund.confirmed", color: "var(--success)" },
-  rejected: { cls: "badge-danger", labelKey: "status.refund.rejected", color: "var(--danger)" },
-  failed: { cls: "badge-danger", labelKey: "status.refund.failed", color: "var(--danger)" },
+  approval_pending: { cls: "badge-warning",  labelKey: "status.refund.approval_pending", color: "var(--warning)" },
+  pending:          { cls: "badge-info",     labelKey: "status.refund.pending",          color: "var(--info)" },
+  submitted:        { cls: "badge-primary",  labelKey: "status.refund.submitted",        color: "var(--primary)" },
+  confirmed:        { cls: "badge-success",  labelKey: "status.refund.confirmed",        color: "var(--success)" },
+  rejected:         { cls: "badge-danger",   labelKey: "status.refund.rejected",         color: "var(--danger)" },
+  failed:           { cls: "badge-danger",   labelKey: "status.refund.failed",           color: "var(--danger)" },
 };
 
 function StatusBadge({ status }) {
@@ -31,6 +30,9 @@ function actorName(actor) {
   return typeof actor === "string" ? actor : actor.displayName || "—";
 }
 
+function formatAmount(amount) {
+  return typeof amount === "number" ? `$${amount.toFixed(2)}` : amount;
+}
 
 const LABEL_STYLE = {
   display: "block",
@@ -127,8 +129,8 @@ function ApprovalForm({ refund, user, onDone, onCancelled }) {
         !hasRole
           ? t("refunds.notAuthorized")
           : isInitiator
-            ? t("refunds.youInitiated")
-            : t("refunds.cannotApproveStatus", { status: refund.status })
+          ? t("refunds.youInitiated")
+          : t("refunds.cannotApproveStatus", { status: refund.status })
       } />
     );
   }
@@ -244,7 +246,7 @@ function ApprovalForm({ refund, user, onDone, onCancelled }) {
 }
 
 function CompleteRefundForm({ refund, onDone, onCancelled }) {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const can = usePermissions();
   const [refundTxHash, setRefundTxHash] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -285,7 +287,7 @@ function CompleteRefundForm({ refund, onDone, onCancelled }) {
       background: "var(--bg-subtle)",
     }}>
       <div style={{ fontSize: "0.8125rem", marginBottom: "0.75rem" }}>
-        {t("refunds.sendInstructions", { amount: formatCurrency(refund.amount, refund.assetCode, i18n?.language) })}
+        {t("refunds.sendInstructions", { amount: formatAmount(refund.amount) })}
       </div>
       <div style={{ fontSize: "0.8125rem", marginBottom: "0.75rem", wordBreak: "break-all" }}>
         <span style={{ color: "var(--text-muted)" }}>{t("refunds.originalTransaction")}: </span>
@@ -351,7 +353,7 @@ function RefundTimeline({ refund }) {
 }
 
 function RefundCard({ refund, user, onChanged }) {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
 
   return (
@@ -393,7 +395,7 @@ function RefundCard({ refund, user, onChanged }) {
             <div>
               <div style={{ color: "var(--text-muted)", marginBottom: "0.25rem" }}>{t("refunds.amount")}</div>
               <div style={{ fontWeight: 600 }}>
-                {formatCurrency(refund.amount, refund.assetCode, i18n?.language)}
+                {formatAmount(refund.amount)}
               </div>
             </div>
             <div>

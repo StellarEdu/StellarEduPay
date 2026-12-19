@@ -13,24 +13,16 @@
 
 // ── Inline the function under test (mirrors formatCurrency.js exactly) ────────
 
-const CRYPTO_CURRENCIES = new Set(['XLM', 'USDC']);
-
-function formatCurrency(amount, localCurrency, locale) {
-  if (!localCurrency) {
-    return new Intl.NumberFormat(locale, { maximumFractionDigits: 7 }).format(amount);
+function formatCurrency(amount, localCurrency) {
+  if (!localCurrency) return `${amount}`;
+  try {
+    return new Intl.NumberFormat(undefined, {
+      style: 'currency',
+      currency: localCurrency,
+    }).format(amount);
+  } catch {
+    return `${amount} ${localCurrency}`;
   }
-  if (!CRYPTO_CURRENCIES.has(String(localCurrency).toUpperCase())) {
-    try {
-      return new Intl.NumberFormat(locale, {
-        style: 'currency',
-        currency: localCurrency,
-      }).format(amount);
-    } catch {
-      // Fall through to number + code formatting for non-ISO currency codes.
-    }
-  }
-  const num = new Intl.NumberFormat(locale, { maximumFractionDigits: 7 }).format(amount);
-  return `${num} ${localCurrency}`;
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
