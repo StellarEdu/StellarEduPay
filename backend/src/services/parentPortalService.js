@@ -292,7 +292,9 @@ async function verifyParentSession(sessionToken) {
 /** Revoke a single device's access to a link (staff action). */
 async function revokeParentDevice({ schoolId, tokenId, deviceId, revokedBy, reason = null }) {
   const record = await ParentAccessToken.findOneAndUpdate(
-    { schoolId, tokenId, 'devices.deviceId': deviceId, 'devices.revokedAt': null },
+    // $elemMatch so the positional `$` targets the device being revoked, not
+    // the first element that happens to match either condition on its own.
+    { schoolId, tokenId, devices: { $elemMatch: { deviceId, revokedAt: null } } },
     { $set: { 'devices.$.revokedAt': new Date(), 'devices.$.revokedBy': revokedBy, 'devices.$.revokeReason': reason } },
     { new: true }
   );
@@ -315,6 +317,12 @@ async function listParentDevices({ schoolId, tokenId }) {
       revokedAt: d.revokedAt || null,
     })),
   };
+}
+
+/** Tenant-scoped lookup of a single link (staff views). */
+async function getParentLink({ schoolId, tokenId }) {
+  if (!schoolId || !tokenId) return null;
+  return ParentAccessToken.findOne({ schoolId, tokenId }).lean();
 }
 
 async function revokeParentLink({ schoolId, tokenId, revokedBy, reason = null }) {
@@ -355,6 +363,7 @@ module.exports = {
   revokeLinksForStudent,
   listParentLinks,
   listParentDevices,
+  getParentLink,
   buildPortalUrl,
   DEFAULT_TTL_DAYS,
   MAX_TTL_DAYS,

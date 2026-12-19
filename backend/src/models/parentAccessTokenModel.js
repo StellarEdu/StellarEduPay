@@ -46,6 +46,27 @@ const parentAccessTokenSchema = new mongoose.Schema(
     deviceRevokedAt:   { type: Date, default: null },
     deviceRevokedBy:   { type: String, default: null },
     deviceRevokeReason: { type: String, default: null, maxlength: 500 },
+
+    // Every device that exchanged this link for a session (#2185). The service
+    // layer (exchangeParentToken / verifyParentSession / revokeParentDevice)
+    // reads and writes this array; without it in the schema, strict mode
+    // silently dropped every device write and no session could be verified.
+    devices: {
+      type: [
+        new mongoose.Schema(
+          {
+            deviceId:     { type: String, required: true, maxlength: 128 },
+            userAgent:    { type: String, default: null, maxlength: 256 },
+            lastUsedAt:   { type: Date, default: null },
+            revokedAt:    { type: Date, default: null },
+            revokedBy:    { type: String, default: null },
+            revokeReason: { type: String, default: null, maxlength: 500 },
+          },
+          { _id: false }
+        ),
+      ],
+      default: [],
+    },
   },
   { timestamps: true }
 );

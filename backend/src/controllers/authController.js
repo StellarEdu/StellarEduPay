@@ -19,6 +19,32 @@ const {
 } = require('../services/sessionStore');
 const { parseTTL } = require('../utils/ttl');
 
+// ── Refresh-token reuse grace window (#2197) ──────────────────────────────────
+// Two browser tabs refreshing with the same cookie at the same moment must not
+// be treated as token theft. A consumed token presented again within this
+// window from the same session returns the already-issued successor instead of
+// revoking the whole family.
+const REFRESH_REUSE_GRACE_SECONDS = (() => {
+  const raw = Number(process.env.REFRESH_REUSE_GRACE_SECONDS);
+  if (Number.isFinite(raw) && raw >= 0) return raw;
+  return 20;
+})();
+
+// ── Refresh reuse metric (#2197) ──────────────────────────────────────────────
+// auth_refresh_reuse_detected_total{within_grace}
+const refreshReuseMetrics = { withinGrace: 0, outsideGrace: 0 };
+
+function recordRefreshReuse(withinGrace) {
+  if (withinGrace) refreshReuseMetrics.withinGrace += 1;
+  else refreshReuseMetrics.outsideGrace += 1;
+  logger.info('[AuthController] auth_refresh_reuse_detected_total', {
+    metric: 'auth_refresh_reuse_detected_total',
+    within_grace: withinGrace ? 'true' : 'false',
+    withinGrace: refreshReuseMetrics.withinGrace,
+    outsideGrace: refreshReuseMetrics.outsideGrace,
+  });
+}
+
 // ── Constant-time string comparison ───────────────────────────────────────────
 
 function safeEqual(a, b) {
@@ -565,6 +591,57 @@ async function refreshWithStore(req, res) {
     // Reuse detection: check if this token was recently consumed (#819)
     const consumedFamilyId = await store.getConsumedFamily(refreshToken);
     if (consumedFamilyId) {
+      // #2197 — grace window: a concurrent refresh from the same session that
+      // presents the just-consumed token gets the already-issued successor
+      // instead of triggering family revocation.
+      const consumedRecord = await store.getConsumedToken(refreshToken).catch(() => null);
+      const consumedAtMs = consumedRecord?.consumedAt
+        ? new Date(consumedRecord.consumedAt).getTime()
+        : null;
+      const withinGrace =
+        consumedAtMs !== null &&
+        Number.isFinite(consumedAtMs) &&
+        (Date.now() - consumedAtMs) <= REFRESH_REUSE_GRACE_SECONDS * 1000;
+
+      const presentedSessionId = req.cookies?.[REFRESH_COOKIE] ? consumedRecord?.sessionId : consumedRecord?.sessionId;
+      const sameSession =
+        Boolean(consumedRecord?.sessionId) &&
+        Boolean(presentedSessionId) &&
+        consumedRecord.sessionId === presentedSessionId;
+
+      if (withinGrace && sameSession && consumedRecord?.successorToken) {
+        recordRefreshReuse(true);
+        logger.info('[AuthController] Refresh token reuse within grace window — returning successor', {
+          familyId: consumedFamilyId,
+          sessionId: consumedRecord.sessionId,
+        });
+        const accessTTL  = parseTTL('JWT_ACCESS_TOKEN_TTL', 8 * 3600);
+        const refreshTTL = parseTTL('JWT_REFRESH_TOKEN_TTL', 30 * 86400);
+        const successorMeta = await store.getToken(consumedRecord.successorToken).catch(() => null);
+        if (successorMeta && !(await store.isFamilyRevoked(consumedFamilyId).catch(() => true))) {
+          const successorPayload = { ...successorMeta };
+          delete successorPayload.familyId;
+          delete successorPayload.sessionId;
+          delete successorPayload.sessionMaxAge;
+          delete successorPayload.issuedAt;
+          const { token: accessToken } = tokenService.sign(successorPayload, {
+            expiresIn: accessTTL,
+            sid: successorMeta.sessionId || consumedRecord.sessionId,
+          });
+          res.cookie(ACCESS_COOKIE, accessToken, accessCookieOptions(accessTTL));
+          res.cookie(REFRESH_COOKIE, consumedRecord.successorToken, refreshCookieOptions(refreshTTL));
+          return res.json({ expiresIn: accessTTL, refreshExpiresIn: refreshTTL });
+        }
+        // Successor already rotated away again — tell the client to retry with
+        // whatever cookie it now holds rather than logging it out.
+        return res.status(409).json({
+          error: 'Refresh already in progress. Retry with the current cookie.',
+          code: 'REFRESH_IN_PROGRESS',
+          retryAfter: 1,
+        });
+      }
+
+      recordRefreshReuse(false);
       logger.warn('[AuthController] Refresh token reuse detected — revoking family', { familyId: consumedFamilyId });
       const refreshTTL = parseTTL('JWT_REFRESH_TOKEN_TTL', 30 * 86400);
       await store.revokeFamily(consumedFamilyId, refreshTTL).catch(() => logger.debug('[AuthController] revokeFamily on reuse-detection missed'));
@@ -592,8 +669,14 @@ async function refreshWithStore(req, res) {
 
   const newRefreshToken = crypto.randomBytes(40).toString('hex');
 
-  // Mark old token consumed before issuing the new one (#819)
-  await store.markConsumed(refreshToken, meta.familyId, 300);
+  // Mark old token consumed before issuing the new one (#819). #2197 — record
+  // the successor and consumption time so a concurrent same-session refresh
+  // within the grace window can be served without revoking the family.
+  await store.markConsumed(refreshToken, meta.familyId, 300, {
+    consumedAt: new Date().toISOString(),
+    successorToken: newRefreshToken,
+    sessionId: meta.sessionId || null,
+  });
   await store.delToken(refreshToken);
 
   try {
@@ -653,13 +736,26 @@ async function refreshWithStore(req, res) {
       const userHasPersonalMfa = Boolean(liveUser.mfaEnabled && liveUser.mfaSecret);
       let schoolRequiresMfa = false;
       if (liveUser.schoolId) {
+        let liveSchool;
         try {
           const School = require('../models/schoolModel');
-          const liveSchool = await School.findOne({ schoolId: liveUser.schoolId, isActive: true }).lean();
-          schoolRequiresMfa = Boolean(liveSchool?.requireMfa);
-        } catch {
-          // Non-fatal: fall back to false (more permissive is safer here).
+          // #2198 — query without the isActive filter so a deactivated school
+          // is distinguishable from a missing one, and never silently relaxes
+          // the MFA policy.
+          liveSchool = await School.findOne({ schoolId: liveUser.schoolId }).lean();
+        } catch (err) {
+          // #2198 — fail closed: an authorisation decision must never become
+          // more permissive because of a transient lookup error.
+          logger.error('[AuthController] School lookup failed during refresh; refusing refresh', { error: err.message });
+          res.clearCookie(REFRESH_COOKIE, { path: REFRESH_COOKIE_PATH });
+          return res.status(503).json({ error: 'Authentication service unavailable.', code: 'TOKEN_STORE_UNAVAILABLE' });
         }
+        if (!liveSchool || !liveSchool.isActive) {
+          // #2198 — school-scoped user of a missing/deactivated school.
+          res.clearCookie(REFRESH_COOKIE, { path: REFRESH_COOKIE_PATH });
+          return res.status(401).json({ error: 'Account is disabled.', code: 'ACCOUNT_DISABLED' });
+        }
+        schoolRequiresMfa = Boolean(liveSchool.requireMfa);
       }
       const mfaSetupPending =
         !userHasPersonalMfa &&
@@ -671,10 +767,11 @@ async function refreshWithStore(req, res) {
       // If mfaSetupPending is false we deliberately omit it so the claim
       // disappears from the new token even if the old meta still had it.
     } catch (err) {
-      // DB unavailable — fall back to trusting stored metadata so a transient
-      // DB hiccup doesn't log everyone out. Log so it's visible in alerts.
-      logger.warn('[AuthController] DB lookup failed during refresh; falling back to stored metadata', { error: err.message });
-      if (meta.mfaSetupPending) jwtPayload.mfaSetupPending = meta.mfaSetupPending;
+      // #2198 — fail closed. A DB error must never relax MFA: refuse the
+      // refresh rather than trusting stored metadata that may be stale.
+      logger.error('[AuthController] DB lookup failed during refresh; refusing refresh', { error: err.message });
+      res.clearCookie(REFRESH_COOKIE, { path: REFRESH_COOKIE_PATH });
+      return res.status(503).json({ error: 'Authentication service unavailable.', code: 'TOKEN_STORE_UNAVAILABLE' });
     }
   }
 
@@ -928,4 +1025,7 @@ module.exports = {
   recordLoginFailure,
   clearLoginFailures,
   isSuperAdmin,
+  // #2197 — exposed for tests/metrics
+  REFRESH_REUSE_GRACE_SECONDS,
+  refreshReuseMetrics,
 };

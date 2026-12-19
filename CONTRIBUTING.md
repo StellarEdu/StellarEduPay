@@ -546,15 +546,28 @@ Your PR must meet these criteria before merging:
 
 #### Required CI checks
 
-The `CI` workflow (`.github/workflows/ci.yml`) must pass on every pull request before merge. These jobs are required status checks on `main`:
+The `CI` workflow (`.github/workflows/ci.yml`) must pass on every pull request before merge. Branch protection on `main` requires these checks (GitHub matches them by job name):
 
-- `smoke` — every tracked `.js` file parses, no truncation placeholders, and the backend boots
-- `syntax-check` — `node --check` over `backend/src`
-- `test` — backend and frontend test suites with the coverage ratchet
-- `lint-frontend` — `next lint`
-- `build-frontend` — `next build`
-- `migrations` — migration numbering
-- `route-contract` — generated route manifest and frontend API contract
+- `Smoke (boots + parses)` — every tracked `.js` file parses, no truncation placeholders or merge conflict markers, and the backend boots
+- `Syntax check (node --check)` — `node --check` over `backend/src`
+- `Lockfile sync` — lockfiles match `package.json`, backend ESLint passes with no warnings, no undeclared dependencies
+- `Build frontend` — `next build`
+- `Lint frontend` — `next lint`
+- `test` — backend and frontend test suites
+- `coverage` — coverage ratchet
+- `Dependency security audit`
+- `Validate migration numbering`
+- `Route manifest and frontend API contract` — generated route manifest and frontend API contract
+
+"Require branches to be up to date before merging" is on, so a PR that was green against an old base has to be re-run against the current `main` before it can merge. A PR with a failing required check cannot be merged.
+
+The list is applied with `scripts/apply-branch-protection.sh`, which a repository admin runs once and again whenever the list changes. Keep this section and the script in step.
+
+#### Keep `main` green
+
+- **Never merge on red.** "CI was already red on `main`" is not a reason to merge. Red `main` is how several runtime-breaking merges (missing modules, duplicate declarations, leftover conflict markers) landed and stayed unnoticed for weeks (#2179).
+- When the latest CI run on `main` fails, `.github/workflows/main-red-alert.yml` opens (or updates) one issue labelled `main-red` listing the failing jobs, and closes it when `main` is green again. Fixing that issue comes before merging feature work.
+- Resolve merge conflicts by hand and run `node scripts/check-conflict-markers.js` before pushing. Automated conflict resolution has left bare `=======` lines in source files more than once.
 
 Pull requests from forks wait for a maintainer to click **Approve and run** before their CI starts. To re-run CI on `main` (for example after changing branch protection), use **Actions → CI → Run workflow**.
 

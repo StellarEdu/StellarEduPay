@@ -23,9 +23,15 @@
  *   - reminderOptOut / parentEmailSuppressed / parentEmailSuppressionReason /
  *     parentEmailSuppressedAt / lastEmailDeliveryStatus / lastEmailDeliveryAt
  *                            → notification prefs reset
+ *
+ * Additionally, expired password-reset metadata on User documents is cleared so
+ * abandoned reset requests do not retain the (hashed) requester IP indefinitely:
+ *   - resetRequestIp        → null
+ *   - resetToken / resetExpires → null (when the token has expired)
  */
 
 const Student = require('../models/studentModel');
+const User = require('../models/userModel');
 const logger = require('../utils/logger').child('PIIAnonymizationScheduler');
 const config = require('../config');
 
@@ -111,15 +117,42 @@ async function anonymizeExpiredPii() {
       { _bypassTenantScope: true }
     );
 
+    // Clear expired password-reset metadata (including the hashed requester IP)
+    // on User documents. This is a cross-tenant retention job, so the
+    // tenantScope plugin must be bypassed explicitly.
+    const now = new Date();
+    const userResult = await User.updateMany(
+      {
+        $or: [
+          { resetRequestIp: { $ne: null } },
+          { resetToken: { $ne: null }, resetExpires: { $lte: now } },
+          { resetExpires: { $ne: null, $lte: now } },
+        ],
+      },
+      {
+        $set: {
+          resetRequestIp: null,
+          resetToken: null,
+          resetExpires: null,
+        },
+      },
+      { _bypassTenantScope: true }
+    );
+
     _lastRunAt = new Date();
     const duration = Date.now() - startTime;
 
     logger.info('PII anonymization completed', {
       count: result.modifiedCount,
+      usersCleaned: userResult.modifiedCount,
       duration: `${duration}ms`,
     });
 
-    return { count: result.modifiedCount, duration };
+    return {
+      count: result.modifiedCount,
+      usersCleaned: userResult.modifiedCount,
+      duration,
+    };
   } catch (err) {
     logger.error('PII anonymization failed', { error: err.message });
     return { count: 0, error: err.message };

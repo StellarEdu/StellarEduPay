@@ -65,6 +65,7 @@ userSchema.set('toJSON', {
     delete ret.mfaBackupCodes;
     delete ret.invitationToken;
     delete ret.resetToken;
+    delete ret.resetRequestIp;
     return ret;
   },
 });

@@ -106,6 +106,16 @@ async function _redisBucketCount(redis, redisKeyPrefix, clientKey, bucket, ttlSe
 // The `name` option is required (#1523) to namespace keys per limiter,
 // preventing cross-limiter counter collisions. E.g., 'verify', 'sync', 'general'.
 function rl(windowMs, max, message = RL_MSG, opts = {}) {
+  if (typeof windowMs !== 'number' || !Number.isFinite(windowMs) || windowMs <= 0) {
+    throw new TypeError(
+      `rl(): windowMs must be a positive finite number, got ${typeof windowMs} (${String(windowMs)})`
+    );
+  }
+  if (typeof max !== 'number' || !Number.isFinite(max) || max <= 0) {
+    throw new TypeError(
+      `rl(): max must be a positive finite number, got ${typeof max} (${String(max)})`
+    );
+  }
   const memoryStore = _createFallbackStore(windowMs);
   const keyGenerator = opts.keyGenerator || ((req) => req.ip);
   const ttlSec = Math.ceil((windowMs * 2) / 1000) + 1;
@@ -351,12 +361,30 @@ const anchorSchoolLimiter = rl(
   }
 );
 
+// #2200 — webhook delivery replay. Each replay re-sends a signed POST to an
+// integrator's endpoint, so a loop could flood the integrator. Bounded per
+// school (falling back to IP when school context is missing).
+const webhookReplayLimiter = rl(
+  60 * 1000,
+  parseInt(process.env.WEBHOOK_REPLAY_RATE_LIMIT || '10', 10),
+  {
+    error: 'Too many webhook replay requests. Please try again later.',
+    code: 'RATE_LIMIT_EXCEEDED',
+  },
+  {
+    name: 'rl:webhook-replay',
+    keyGenerator: (req) =>
+      req.schoolId ? `webhook-replay:${req.schoolId}` : `webhook-replay-ip:${req.ip}`,
+  }
+);
+
 module.exports = {
   rl,
   RL_MSG,
   payLinkLookupLimiter,
   anchorIpLimiter,
   anchorSchoolLimiter,
+  webhookReplayLimiter,
   globalLimiter,
   generalLimiter,
   strictLimiter,

@@ -270,9 +270,20 @@ async function updatePreferences(req, res, next) {
   }
 }
 
-// POST /api/parent/session  { token }  (or X-Parent-Token header)
+// POST /api/parent/session  { token, deviceId }  (token may also come from
+// X-Parent-Token / Authorization: Parent <token>)
 // Exchanges the long-lived magic token for a short-lived HttpOnly session
-// cookie scoped to /api/parent. The magic token is only used once per device.
+// cookie scoped to /api/parent. The magic token is only used once per device;
+// the session token is never returned in the body, so the browser has nothing
+// to keep in script-readable storage (#2186).
+function _extractMagicToken(req) {
+  if (typeof req.body?.token === 'string' && req.body.token.trim()) return req.body.token.trim();
+  const header = req.get('X-Parent-Token');
+  if (header) return header.trim();
+  const match = /^Parent\s+(.+)$/i.exec(req.get('Authorization') || '');
+  return match ? match[1].trim() : null;
+}
+
 async function createSession(req, res, next) {
   try {
     const token = _extractMagicToken(req);
@@ -280,26 +291,37 @@ async function createSession(req, res, next) {
       return res.status(400).json({ error: 'token is required.', code: 'VALIDATION_ERROR' });
     }
 
-    const payload = await parentPortal.verifyParentToken(token);
-    if (!payload) {
-      return res.status(401).json({ error: 'Invalid or expired token', code: 'INVALID_TOKEN' });
-    }
-
-    const deviceId = parentPortal.recordDeviceUse({
-      tokenId: payload.tokenId,
+    const deviceId = typeof req.body?.deviceId === 'string' ? req.body.deviceId : undefined;
+    const { expiresAt, cookie, record } = await parentPortal.exchangeParentToken({
+      token,
+      deviceId,
       userAgent: req.get('User-Agent') || null,
-      ipAddress: req.ip || null,
     });
 
-    res.cookie(SESSION_COOKIE, token, _sessionCookieOptions());
-    const expiresAt = new Date(Date.now() + SESSION_TTL_MS).toISOString();
+    res.cookie(cookie.name, cookie.value, cookie.options);
 
-    logger.info('Parent portal session created', { tokenId: payload.tokenId, deviceId });
+    logger.info('Parent portal session created', { tokenId: record.tokenId, deviceId });
 
-    return res.json({ expiresAt, deviceId });
+    return res.json({ expiresAt: expiresAt.toISOString(), deviceId, linkExpiresAt: record.expiresAt });
   } catch (err) {
+    if (err.status && err.status < 500) return res.status(err.status).json({ error: err.message, code: err.code });
     next(err);
   }
+}
+
+// POST /api/parent/logout — clears the session cookie on this device.
+function logout(req, res) {
+  res.clearCookie(parentPortal.SESSION_COOKIE_NAME, { path: parentPortal.SESSION_COOKIE_PATH });
+  return res.status(204).end();
+}
+
+function _devices(record) {
+  return (record.devices || []).map((d) => ({
+    deviceId: d.deviceId,
+    userAgent: d.userAgent || null,
+    lastUsedAt: d.lastUsedAt || null,
+    revokedAt: d.revokedAt || null,
+  }));
 }
 
 // ── Staff endpoints ──────────────────────────────────────────────────────────
@@ -362,7 +384,7 @@ async function listLinks(req, res, next) {
         revokedBy: l.revokedBy,
         lastUsedAt: l.lastUsedAt,
         useCount: l.useCount || 0,
-        devices: parentPortal.listDevices(l.tokenId),
+        devices: _devices(l),
       })),
     });
   } catch (err) {
@@ -373,9 +395,9 @@ async function listLinks(req, res, next) {
 // GET /api/parent/links/:tokenId/devices
 async function listLinkDevices(req, res, next) {
   try {
-    const record = await parentPortal.getParentLink({ schoolId: req.schoolId, tokenId: req.params.tokenId });
-    if (!record) return res.status(404).json({ error: 'Link not found', code: 'NOT_FOUND' });
-    return res.json({ tokenId: record.tokenId, devices: parentPortal.listDevices(record.tokenId) });
+    const result = await parentPortal.listParentDevices({ schoolId: req.schoolId, tokenId: req.params.tokenId });
+    if (!result) return res.status(404).json({ error: 'Link not found', code: 'NOT_FOUND' });
+    return res.json({ tokenId: result.tokenId, devices: result.devices });
   } catch (err) {
     next(err);
   }
@@ -386,12 +408,19 @@ async function revokeLinkDevice(req, res, next) {
   try {
     const record = await parentPortal.getParentLink({ schoolId: req.schoolId, tokenId: req.params.tokenId });
     if (!record) return res.status(404).json({ error: 'Link not found', code: 'NOT_FOUND' });
-    const revoked = parentPortal.revokeDevice(record.tokenId, req.params.deviceId);
-    if (!revoked) return res.status(404).json({ error: 'Device not found', code: 'NOT_FOUND' });
+    const updated = await parentPortal.revokeParentDevice({
+      schoolId: req.schoolId,
+      tokenId: record.tokenId,
+      deviceId: req.params.deviceId,
+      revokedBy: _staffId(req),
+      reason: typeof req.body?.reason === 'string' ? req.body.reason.slice(0, 500) : null,
+    });
+    const device = updated && (updated.devices || []).find((d) => d.deviceId === req.params.deviceId);
+    if (!device) return res.status(404).json({ error: 'Active device not found', code: 'NOT_FOUND' });
 
     _audit(req, 'parent_portal_device_revoked', record.studentIds.join(','), { tokenId: record.tokenId, deviceId: req.params.deviceId });
 
-    return res.json({ tokenId: record.tokenId, deviceId: req.params.deviceId, revokedAt: revoked.revokedAt });
+    return res.json({ tokenId: record.tokenId, deviceId: req.params.deviceId, revokedAt: device.revokedAt });
   } catch (err) {
     next(err);
   }
@@ -439,6 +468,7 @@ module.exports = {
   raiseDispute,
   updatePreferences,
   createSession,
+  logout,
   createLink,
   listLinks,
   listLinkDevices,

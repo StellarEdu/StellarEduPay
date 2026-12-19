@@ -17,17 +17,11 @@ const config = require('../config');
 const logger = require('../utils/logger').child('TransactionPollingService');
 const { deriveCorrelationId } = require('../utils/correlationId');
 const { captureFiatSnapshot } = require('./currencyConversionService');
-const { HorizonPollBudget, sharedPollBudget, orderSchoolsByPriority } = require('./horizonPollBudget');
+const { HorizonPollBudget, orderSchoolsByPriority } = require('./horizonPollBudget');
 const { updateStudentBalance } = require('../utils/studentBalanceUpdater');
 const { drainingWalletEntries } = require('./walletRotationService');
 const { recordUnmatchedPayment } = require('./unmatchedPaymentService');
 const { isBeforeIngestStart } = require('../utils/ingestWindow');
-const {
-  extractCreditableOperations,
-  resolveCreditedAmount,
-  resolveFeeCurrency,
-} = require('./paymentIngestion');
-const { recordPaymentVerificationAttempt } = require('./paymentVerificationAttemptService');
 
 // Metrics — imported lazily inside helpers to survive jest module resets.
 function _incFunnel(stage, schoolId) {
@@ -94,17 +88,18 @@ const MAX_CONCURRENT_SCHOOL_POLLS = Math.max(1, parseInt(
   process.env.SYNC_MAX_CONCURRENT_SCHOOLS || '4', 10));
 
 /**
- * Process a single transaction for a school.
+ * Record one creditable operation of a validated transaction as a Payment row.
  *
- * #1973 — a transaction may credit several operations in different assets. We
- * record ONE Payment per creditable operation (keyed by { schoolId, txHash,
- * opIndex }), each with its own assetCode and amount, exactly like verify and
- * sync. Amounts of different assets are never summed.
+ * Shared by the poller, the Horizon stream and syncPaymentsForSchool so all
+ * three paths record identically: one row per operation, keyed by
+ * { schoolId, txHash, opIndex } (the unique index is the authoritative dedup
+ * guard; the pre-check below is only a cheap optimisation).
  *
- * #1975/#1976 — every outcome is terminal or transient. Terminal outcomes
- * (recorded, duplicate, permanently rejected, unmatched-recorded) let the
- * caller advance the cursor past the transaction; transient outcomes
- * (`transient: true`) must stop cursor advancement so the tx is retried.
+ * @param {object} tx        Horizon transaction record
+ * @param {object} school    school document (or scope with stellarAddress)
+ * @param {object} operation { payOp, opIndex, amount, asset } from extractValidPayment
+ * @param {object} meta      { memo, memoType, correlationId, fencingToken }
+ * @returns {Promise<{processed: boolean, reason?: string, payment?: object}>}
  */
 async function recordIncomingTransaction(tx, school, operation, meta = {}) {
   const { schoolId } = school;
@@ -116,50 +111,33 @@ async function recordIncomingTransaction(tx, school, operation, meta = {}) {
   // (two workers can both miss the row). The authoritative guard is the unique
   // index on Payment { schoolId, txHash, opIndex }, which makes the insert
   // below fail atomically with code 11000 if a concurrent worker won the race.
-  const existing = await Payment.findOne({ schoolId, txHash: tx.hash, deletedAt: null });
+  const existing = await Payment.findOne({
+    schoolId,
+    txHash: tx.hash,
+    opIndex: opIndex ?? 0,
+    deletedAt: null,
+  });
   if (existing) {
-    return { processed: false, reason: 'duplicate', terminal: true };
+    return { processed: false, reason: 'duplicate' };
   }
 
-  // Funnel: transaction received by the poller
-  _incFunnel('received', schoolId);
-
-  // The caller already extracted this creditable operation once for the tx.
-  // detectAsset returns { assetCode, assetType, assetIssuer } — the code lives
-  // on `assetCode`, never `asset.code` (#1555, #1970). Fall back to the
-  // operation's own asset code so per-asset limits are always applied.
-  const assetCode = asset?.assetCode || payOp?.asset?.assetCode || 'XLM';
   // Exact stroop-based normalization (#842) — never parseFloat a monetary value.
   const paymentAmount = normalizeToNumber(amount ?? payOp.amount);
 
-  // Validate payment amount is within configured limits for THIS asset
+  // Validate payment amount is within configured limits
   const limitValidation = await validatePaymentAmount(paymentAmount, {
     schoolId,
-    asset: assetCode,
+    asset: asset?.code,
   });
   if (!limitValidation.valid) {
     logger.warn('Payment outside limits', {
-        txHash: tx.hash,
-        correlationId,
-        schoolId,
-        opIndex: op.opIndex,
-        assetCode: op.assetCode,
-        amount: op.amount,
-        error: limitValidation.error,
+      txHash: tx.hash,
+      correlationId,
+      schoolId,
+      amount: paymentAmount,
+      error: limitValidation.error
     });
-    // #1975 — record the terminal rejection so the tx is not re-fetched forever.
-    await recordPaymentVerificationAttempt({
-        schoolId,
-        txHash: tx.hash,
-        opIndex: op.opIndex,
-        studentId: memo,
-        assetCode: op.assetCode,
-        amount: op.amount,
-        outcome: 'rejected',
-        reason: 'amount_limit_exceeded',
-        detail: limitValidation.error || null,
-    });
-    return { processed: false, reason: 'amount_limit_exceeded', terminal: true };
+    return { processed: false, reason: 'amount_limit_exceeded' };
   }
 
   // Funnel: payment passed amount/memo validation
@@ -170,47 +148,82 @@ async function recordIncomingTransaction(tx, school, operation, meta = {}) {
   if (!student) {
     logger.warn('Student not found for memo', { txHash: tx.hash, correlationId, schoolId, memo });
     // Issue #1798 — keep the funds visible for review instead of only logging them.
-    for (const op of creditableOps) {
-      await recordUnmatchedPayment({
-        schoolId,
-        tx,
-        payOp: op.payOp,
-        memo,
-        memoType,
-        asset: op.asset,
-        reason: 'student_not_found',
-      });
-    }
-    return { processed: false, reason: 'student_not_found', terminal: true };
+    await recordUnmatchedPayment({ schoolId, tx, payOp, memo, memoType, asset, reason: 'student_not_found' });
+    return { processed: false, reason: 'student_not_found' };
   }
 
   // Funnel: student matched by memo
   _incFunnel('matched', schoolId);
 
   // Check fencing token - reject if stale (another worker has newer lock)
-  const currentFence = await lock.getCurrentFence(`sync:lock:${schoolId}`);
-  if (currentFence !== null && currentFence !== fencingToken) {
-    logger.warn('Stale fencing token - another worker acquired lock', {
-      schoolId,
-      expectedFence: fencingToken,
-      currentFence,
-      txHash: tx.hash,
-    });
-    // Transient: the tx must be retried by the worker that holds the lock.
-    return { processed: false, reason: 'stale_lock', transient: true };
+  if (fencingToken !== undefined) {
+    const currentFence = await lock.getCurrentFence(`sync:lock:${schoolId}`);
+    if (currentFence !== null && currentFence !== fencingToken) {
+      logger.warn('Stale fencing token - another worker acquired lock', {
+        schoolId,
+        expectedFence: fencingToken,
+        currentFence,
+        txHash: tx.hash,
+      });
+      return { processed: false, reason: 'stale_lock' };
+    }
   }
 
+  const senderAddress = payOp.from || null;
   const txDate = new Date(tx.created_at);
   const txLedger = tx.ledger_attr || tx.ledger || null;
-  const feeCurrency = resolveFeeCurrency(school, student);
+
+  // Check for suspicious activity
+  const collision = await detectMemoCollision(memo, senderAddress, paymentAmount, student.feeAmount, txDate, schoolId);
+  const crossSchoolCollision = await detectCrossSchoolMemoCollision(memo, schoolId, txDate);
+  const abnormal = await detectAbnormalPatterns(senderAddress, paymentAmount, student.feeAmount, txDate, schoolId, school.suspiciousPaymentMultiplier, school.suspiciousAmountConfig);
+
+  const isSuspicious = collision.suspicious || crossSchoolCollision.suspicious || abnormal.suspicious;
+  const suspicionReason = [collision.reason, crossSchoolCollision.reason, abnormal.reason].filter(Boolean).join('; ') || null;
+
+  if (isSuspicious) {
+    try {
+      require('../metrics').suspiciousPaymentFlagged.inc({ school_id: schoolId });
+    } catch (_) {
+      // metrics module unavailable — flagging still proceeds
+    }
+  }
 
   const confirmation = await determineConfirmationState(
     txLedger,
     CONFIRMATION_STATES.DETECTED,
-    false,
+    isSuspicious,
   );
   const isConfirmed = isConfirmedOrAbove(confirmation.state);
   const confirmationStatus = confirmation.confirmationStatus;
+
+  // Calculate per-payment cumulative totals — used only for the payment record's
+  // feeValidationStatus / excessAmount UI fields.  Student balance is NOT written
+  // here; that is exclusively updateStudentBalance's job (fix #1751).
+  //
+  // We still count only confirmed+non-suspicious payments to keep the
+  // per-payment status labels consistent with the canonical formula.
+  const previousPayments = await Payment.aggregate([
+    { $match: { schoolId, studentId: memo, status: 'SUCCESS', isSuspicious: false, deletedAt: null } },
+    { $group: { _id: null, total: { $sum: '$amount' } } },
+  ]);
+  const previousTotal = previousPayments.length ? previousPayments[0].total : 0;
+  // Sum/diff in exact stroop space (#842) so an exact cumulative match is never
+  // mis-flagged as underpaid/overpaid by a float rounding epsilon.
+  const cumulativeTotal = stroopsToNumber(toStroops(previousTotal) + toStroops(paymentAmount));
+
+  // Route classification through the single canonical helper (#1766) so the
+  // poller/stream path uses the same vocabulary as verify and sync: 'partial'
+  // for a cumulative total below the fee, 'underpaid' only when an installment
+  // is short of its expected amount.
+  const classification = classifyFeePayment({
+    cumulativeTotal,
+    feeAmount: student.feeAmount,
+    installmentAmount: student.expectedInstallmentAmount,
+    hasPlan: Boolean(student.paymentPlanId),
+  });
+  const cumulativeStatus = classification.status;
+  const excessAmount = classification.excessAmount;
 
   // Extract network fee
   const networkFee = parseFloat(tx.fee_paid || '0') / 10000000;
@@ -245,198 +258,53 @@ async function recordIncomingTransaction(tx, school, operation, meta = {}) {
     networkFee,
     // #883 — snapshot fiat rate at confirmation (best-effort; null if feed unavailable)
     fiatSnapshot: isConfirmed && !isSuspicious
-      ? await captureFiatSnapshot(paymentAmount, assetCode || 'XLM', process.env.DEFAULT_FIAT_CURRENCY || 'USD')
+      ? await captureFiatSnapshot(paymentAmount, asset || 'XLM', process.env.DEFAULT_FIAT_CURRENCY || 'USD')
       : null,
   };
 
   const session = await mongoose.connection.startSession();
   try {
-    const recorded = [];
-    let balanceLockContended = false;
-
     await session.withTransaction(async () => {
-      for (const op of creditableOps) {
-        const senderAddress = op.payOp.from || null;
-        const paymentAmount = op.amount;
+      await Payment.create([paymentData], { session });
 
-        // Check for suspicious activity per operation.
-        const collision = await detectMemoCollision(memo, senderAddress, paymentAmount, student.feeAmount, txDate, schoolId);
-        const crossSchoolCollision = await detectCrossSchoolMemoCollision(memo, schoolId, txDate);
-        const abnormal = await detectAbnormalPatterns(senderAddress, paymentAmount, student.feeAmount, txDate, schoolId, school.suspiciousPaymentMultiplier, school.suspiciousAmountConfig);
-
-        const isSuspicious = collision.suspicious || crossSchoolCollision.suspicious || abnormal.suspicious;
-        const suspicionReason = [collision.reason, crossSchoolCollision.reason, abnormal.reason].filter(Boolean).join('; ') || null;
-
-        if (isSuspicious) {
-          try {
-            require('../metrics').suspiciousPaymentFlagged.inc({ school_id: schoolId });
-          } catch (_) {
-            // metrics module unavailable — flagging still proceeds
-          }
-        }
-
-        // #883 — snapshot fiat rate at confirmation (best-effort; null if feed unavailable)
-        const fiatSnapshot = isConfirmed && !isSuspicious
-          ? await captureFiatSnapshot(paymentAmount, op.assetCode || 'XLM', process.env.DEFAULT_FIAT_CURRENCY || 'USD')
-          : null;
-
-        // #1974 — credit in the fee currency using the recorded rate snapshot.
-        const credited = resolveCreditedAmount({
-          amount: paymentAmount,
-          assetCode: op.assetCode,
-          feeCurrency,
-          fiatSnapshot,
-        });
-        if (credited.rejected) {
-          logger.warn('Payment rejected: cannot credit in fee currency', {
-            txHash: tx.hash,
-            correlationId,
-            schoolId,
-            opIndex: op.opIndex,
-            assetCode: op.assetCode,
-            feeCurrency,
-            reason: credited.reason,
-          });
-          await recordPaymentVerificationAttempt({
-            schoolId,
-            txHash: tx.hash,
-            opIndex: op.opIndex,
-            studentId: memo,
-            assetCode: op.assetCode,
-            amount: paymentAmount,
-            outcome: 'rejected',
-            reason: credited.reason,
-          });
-          continue;
-        }
-
-        // Calculate per-payment cumulative totals — used only for the payment
-        // record's feeValidationStatus / excessAmount UI fields. Student balance
-        // is NOT written here; that is exclusively updateStudentBalance's job.
-        const previousPayments = await Payment.aggregate([
-          { $match: { schoolId, studentId: memo, status: 'SUCCESS', isSuspicious: false, deletedAt: null } },
-          { $group: { _id: null, total: { $sum: '$creditedAmount' } } },
-        ]).session(session);
-        const previousTotal = previousPayments.length ? previousPayments[0].total : 0;
-        // Sum/diff in exact stroop space (#842) so an exact cumulative match is
-        // never mis-flagged as underpaid/overpaid by a float rounding epsilon.
-        const cumulativeTotal = stroopsToNumber(toStroops(previousTotal) + toStroops(credited.creditedAmount));
-
-        // Route classification through the single canonical helper (#1766).
-        const classification = classifyFeePayment({
-          cumulativeTotal,
-          feeAmount: student.feeAmount,
-          installmentAmount: student.expectedInstallmentAmount,
-          hasPlan: Boolean(student.paymentPlanId),
-        });
-        const cumulativeStatus = classification.status;
-        const excessAmount = classification.excessAmount;
-
-        const paymentData = {
-          schoolId,
-          studentId: memo,
-          txHash: tx.hash,
-          transactionHash: tx.hash,
-          opIndex: op.opIndex,
-          correlationId,
-          amount: paymentAmount,
-          assetCode: op.assetCode,
-          feeCurrency,
-          creditedAmount: credited.creditedAmount,
-          creditedRate: credited.rate,
-          feeAmount: student.feeAmount,
-          feeValidationStatus: cumulativeStatus,
-          excessAmount,
-          status: isSuspicious ? 'FAILED' : (isConfirmed ? 'SUCCESS' : 'PENDING'),
-          memo,
-          senderAddress,
-          isSuspicious,
-          suspicionReason,
-          receivedOnRetiredAddress: Boolean(school.receivedOnRetiredAddress),
-          ledger: txLedger,
-          ledgerSequence: txLedger,
-          confirmationStatus,
-          confirmationState: confirmation.state,
-          confirmedAt: txDate,
-          referenceCode: await generateReferenceCode(),
-          networkFee,
-          fiatSnapshot,
-        };
-
-        try {
-          await Payment.create([paymentData], { session });
-        } catch (error) {
-          if (error.code === 11000) {
-            // Another worker recorded this operation — terminal for this op.
-            continue;
-          }
-          throw error;
-        }
-
-        // Fix #1751: Delegate all student balance writes to the single canonical
-        // function (updateStudentBalance). Only update when the payment will
-        // actually count in the canonical formula (SUCCESS, not suspicious).
-        if (isConfirmed && !isSuspicious) {
-          try {
-            await updateStudentBalance(schoolId, memo, { session });
-          } catch (err) {
-            if (err.code === 'STUDENT_BALANCE_LOCK_CONTENDED') {
-              // #1975 — transient: the balance lock is held elsewhere. The
-              // payment row is written; the balance will be recomputed on the
-              // next run, so we must NOT advance the cursor past this tx.
-              balanceLockContended = true;
-              logger.warn('Student balance lock contended during poll — will retry next cycle', {
-                schoolId,
-                studentId: memo,
-                txHash: tx.hash,
-                opIndex: op.opIndex,
-              });
-              continue;
-            }
-            throw err;
-          }
-        }
-
-        recorded.push(paymentData);
+      // Fix #1751: Delegate all student balance writes to the single canonical
+      // function (updateStudentBalance) so this path never diverges from
+      // verifyPayment and syncPaymentsForSchool.  Only update when the payment
+      // will actually count in the canonical formula (SUCCESS, not suspicious).
+      if (isConfirmed && !isSuspicious) {
+        await updateStudentBalance(schoolId, memo, { session });
       }
     });
 
-    for (const paymentData of recorded) {
-      sseEmit(schoolId, 'payment', {
-        txHash: tx.hash,
-        correlationId,
-        studentId: memo,
-        opIndex: paymentData.opIndex,
-        amount: paymentData.amount,
-        assetCode: paymentData.assetCode,
-        creditedAmount: paymentData.creditedAmount,
-        feeCurrency: paymentData.feeCurrency,
-        feeValidationStatus: paymentData.feeValidationStatus,
-        status: paymentData.status,
-        confirmedAt: txDate,
-      }, correlationId);
-    }
+    sseEmit(schoolId, 'payment', {
+      txHash: tx.hash,
+      correlationId,
+      studentId: memo,
+      amount: paymentAmount,
+      feeValidationStatus: cumulativeStatus,
+      status: paymentData.status,
+      confirmedAt: txDate,
+    }, correlationId);
 
-    if (recorded.length > 0) {
-      logger.info('Transaction auto-detected and recorded', {
-        txHash: tx.hash,
-        correlationId,
-        schoolId,
-        studentId: memo,
-        operations: recorded.length,
-        amounts: recorded.map(p => ({ assetCode: p.assetCode, amount: p.amount, creditedAmount: p.creditedAmount })),
-        confirmationStatus,
-      });
-    }
+    logger.info('Transaction auto-detected and recorded', {
+      txHash: tx.hash,
+      correlationId,
+      schoolId,
+      studentId: memo,
+      opIndex: paymentData.opIndex,
+      amount: paymentAmount,
+      feeValidationStatus: cumulativeStatus,
+      isSuspicious,
+      confirmationStatus,
+    });
 
-    return { processed: true, payment: paymentData, payments: [paymentData] };
+    return { processed: true, payment: paymentData };
   } catch (error) {
     if (error.code === 11000) {
-      return { processed: false, reason: 'duplicate', terminal: true };
+      return { processed: false, reason: 'duplicate' };
     }
     logger.error('Failed to record payment', { error: error.message, txHash: tx.hash, correlationId });
-    // Transient: DB/Horizon error — do not advance the cursor past this tx.
-    return { processed: false, reason: 'transient_error', transient: true, error: error.message };
+    throw error;
   } finally {
     await session.endSession();
   }
@@ -650,21 +518,27 @@ async function pollSchoolTransactions(school, budget = null, retired = null) {
       const records = (page && page.records) || [];
       if (records.length === 0) break;
 
-      let stopAdvancing = false;
       for (const tx of records) {
         if (isBeforeIngestStart(tx, school)) {
           skippedCount++;
           if (tx.paging_token) cursor = tx.paging_token;
           continue;
         }
-        // processTransaction records one row per creditable operation (#1760),
-        // so a single tx may yield several payments. Count each recorded row.
-        const result = await processTransaction(tx, scope, fencingToken);
-        const recorded = result.processed
-          ? (Array.isArray(result.payments) ? result.payments.length : 1)
-          : 0;
-        if (recorded > 0) {
-          processedCount += recorded;
+        let result;
+        try {
+          result = await processTransaction(tx, scope, fencingToken);
+        } catch (error) {
+          // Do NOT advance the cursor past a transaction we failed to record:
+          // the next cycle resumes from the last persisted token and retries it.
+          logger.error('Failed to process transaction — cursor not advanced', {
+            schoolId: school.schoolId,
+            txHash: tx.hash,
+            error: error.message,
+          });
+          throw error;
+        }
+        if (result.processed) {
+          processedCount++;
           if (retired) {
             logger.warn('Payment credited to a retired wallet address', {
               schoolId: school.schoolId,
@@ -675,21 +549,8 @@ async function pollSchoolTransactions(school, budget = null, retired = null) {
         } else {
           skippedCount++;
         }
-        // #1975/#1976 — only advance the cursor past a TERMINAL outcome. A
-        // transient outcome (balance lock contention, DB/Horizon error) must
-        // stop advancement so the tx is retried on the next cycle.
-        if (result.transient) {
-          stopAdvancing = true;
-          logger.info('Stopping cursor advancement at transient outcome', {
-            schoolId: school.schoolId,
-            txHash: tx.hash,
-            reason: result.reason,
-          });
-          break;
-        }
-        // Advance past every terminally-examined tx — we never need to re-read
-        // it. Reorg / confirmation promotion is handled separately by
-        // finalizeConfirmedPayments.
+        // Advance past every examined tx — we never need to re-read it. Reorg /
+        // confirmation promotion is handled separately by finalizeConfirmedPayments.
         if (tx.paging_token) cursor = tx.paging_token;
       }
 
@@ -706,12 +567,6 @@ async function pollSchoolTransactions(school, budget = null, retired = null) {
             { $set: { syncCursor: cursor } },
           );
         }
-      }
-
-      if (stopAdvancing) {
-        // Transient outcome — stop this cycle; the persisted cursor points at
-        // the last terminal tx so the next cycle resumes here.
-        break;
       }
 
       if (records.length < batchSize) {
