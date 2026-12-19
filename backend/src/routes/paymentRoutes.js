@@ -205,12 +205,21 @@ router.get("/verify/:txHash", requireSchoolAuth, validateTxHashParam, verifyLimi
 // "/verify/:txHash" above (which rejects non-hash params with 400).
 // It is self-contained: the schoolId is carried in the URL so verification
 // does not depend on resolveSchool / req.schoolId (#1956).
-router.get("/receipts/:schoolId/:receiptId/verify", verifyReceipt);
+router.get(
+  "/receipts/:schoolId/:receiptId/verify",
+  publicStudentLimiter,
+  verifyReceipt
+);
 
 // Deprecated alias for receipts printed before the schoolId was embedded in
-// the verify URL. Kept for backwards compatibility; it cannot resolve the
-// school and therefore always reports the receipt as not found.
-router.get("/receipts/:receiptId/verify", verifyReceipt);
+// the verify URL. Do not silently accept it: older links must migrate to the
+// self-contained school + receipt URL.
+router.get("/receipts/:receiptId/verify", publicStudentLimiter, (req, res) => {
+  res.status(410).json({
+    error: 'This receipt verification link is obsolete',
+    code: 'RECEIPT_VERIFY_LINK_OBSOLETE',
+  });
+});
 
 // Validation runs BEFORE resolveSchool so missing-school requests still get
 // proper 400 validation errors when the body itself is invalid.
