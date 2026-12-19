@@ -198,7 +198,7 @@ const idempotency = idempotencyMiddleware({ criticalPaymentEndpoints: true });
  */
 
 // No school context required
-router.get("/verify/:txHash", validateTxHashParam, verifyLimiter, verifyTransactionHash);
+router.get("/verify/:txHash", requireSchoolAuth, validateTxHashParam, verifyLimiter, verifyTransactionHash);
 
 // Receipt verification lives on a distinct path so it is not shadowed by
 // "/verify/:txHash" above (which rejects non-hash params with 400).
