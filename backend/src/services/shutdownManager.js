@@ -35,8 +35,7 @@ async function drainWorkers() {
 
   try {
     const txQueue = require('../queue/transactionQueue');
-    if (txQueue.drainWorker) {
-      const waitPromise = txQueue.drainWorker().catch((err) => ({ error: err.message }));
+    const waitPromise = txQueue.drainWorker().catch((err) => ({ error: err.message }));
       const timeoutPromise = new Promise((_, reject) =>
         setTimeout(() => reject(new Error('transactionQueue drain timed out')), DRAIN_TIMEOUT_MS)
       );
@@ -45,17 +44,13 @@ async function drainWorkers() {
         results.txQueue = true;
       }
       logger.info('Transaction queue drained', { result });
-    } else {
-      results.txQueue = true;
-    }
   } catch (err) {
     logger.error('Failed to drain transaction queue', { error: err.message });
   }
 
   try {
     const retryQueue = require('../queue/transactionRetryQueue');
-    if (retryQueue.drainWorker) {
-      const waitPromise = retryQueue.drainWorker().catch((err) => ({ error: err.message }));
+    const waitPromise = retryQueue.drainWorker().catch((err) => ({ error: err.message }));
       const timeoutPromise = new Promise((_, reject) =>
         setTimeout(() => reject(new Error('retryQueue drain timed out')), DRAIN_TIMEOUT_MS)
       );
@@ -64,9 +59,6 @@ async function drainWorkers() {
         results.retryQueue = true;
       }
       logger.info('Retry queue drained', { result });
-    } else {
-      results.retryQueue = true;
-    }
   } catch (err) {
     logger.error('Failed to drain retry queue', { error: err.message });
   }
