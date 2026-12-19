@@ -69,7 +69,7 @@ async function isSessionRevoked(sid) {
 // never omitted — the auth middleware compares it against the stored value and
 // rejects mismatches (#2035).
 
-function buildAccessPayload(user) {
+function buildAccessPayload(user, options = {}) {
   if (!user) throw new Error('buildAccessPayload requires a user');
   const payload = {
     role: user.role,
@@ -78,7 +78,9 @@ function buildAccessPayload(user) {
     roles: user.roles,
     tokenVersion: user.tokenVersion || 0,
   };
-  if (user.mfaSetupPending) payload.mfaSetupPending = true;
+  if (user.mfaSetupPending || options.mfaSetupPending === true) {
+    payload.mfaSetupPending = true;
+  }
   return payload;
 }
 
