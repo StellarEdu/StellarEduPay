@@ -28,23 +28,25 @@ const { resolveSchool } = require('../middleware/schoolContext');
 const { rl } = require('../middleware/rateLimiter');
 const { requirePayContext } = require('../middleware/payContext');
 
+const requireRedis = process.env.NODE_ENV === 'production';
+
 // All anchor routes need school context so the right anchor config is used.
 // `resolveSchool` must run first so the per-school limiter can key off it.
 router.use(resolveSchool);
 
 // Per-IP limiter: 10 requests / minute. 100 rapid calls from one IP will
 // therefore return 429 after the limit.
-const anchorIpLimiter = rl({
-  windowMs: 60 * 1000,
-  max: 10,
+const ANCHOR_IP_MSG = 'Too many anchor requests from this IP, please try again later.';
+const anchorIpLimiter = rl(60 * 1000, 10, ANCHOR_IP_MSG, {
+  name: 'anchor:ip',
   keyGenerator: (req) => `anchor:ip:${req.ip}`,
-  message: 'Too many anchor requests from this IP, please try again later.',
+  requireRedis,
 });
 
 // Per-school limiter: 20 requests / minute across all IPs for a school.
-const anchorSchoolLimiter = rl({
-  windowMs: 60 * 1000,
-  max: 20,
+const ANCHOR_SCHOOL_MSG = 'Too many anchor requests for this school, please try again later.';
+const anchorSchoolLimiter = rl(60 * 1000, 20, ANCHOR_SCHOOL_MSG, {
+  name: 'anchor:school',
   keyGenerator: (req) => {
     const schoolId =
       (req.school && (req.school.id || req.school._id)) ||
@@ -53,7 +55,7 @@ const anchorSchoolLimiter = rl({
       'unknown';
     return `anchor:school:${schoolId}`;
   },
-  message: 'Too many anchor requests for this school, please try again later.',
+  requireRedis,
 });
 
 // Outbound-work endpoints: throttle per IP and per school, and require a

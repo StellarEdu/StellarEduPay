@@ -57,10 +57,19 @@ const CSP = [
   "frame-ancestors 'none'",
   "base-uri 'self'",
   "form-action 'self'",
+  // Issue #2202 — report CSP violations to the backend endpoint. `report-uri`
+  // is the legacy directive (application/csp-report) still honoured by all
+  // browsers; `report-to` is the modern Reporting API (application/reports+json)
+  // and requires the Reporting-Endpoints header below to name the group.
+  'report-uri /api/csp-report',
+  'report-to csp',
 ].join('; ');
 
 const securityHeaders = [
   { key: 'Content-Security-Policy', value: CSP },
+  // Issue #2202 — names the `csp` reporting group referenced by `report-to csp`
+  // in the CSP above, pointing at the backend's CSP report endpoint.
+  { key: 'Reporting-Endpoints', value: 'csp="/api/csp-report"' },
   { key: 'X-Frame-Options', value: 'DENY' },
   { key: 'X-Content-Type-Options', value: 'nosniff' },
   { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },

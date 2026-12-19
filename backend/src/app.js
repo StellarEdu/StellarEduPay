@@ -212,12 +212,25 @@ app.use(helmet({
 app.use(express.json({ limit: config.MAX_BODY_SIZE }));
 app.use(requestLogger());
 
-// ── Cache-Control: no-store on auth and sensitive data routes ─────────────────
-// Prevents intermediaries (CDNs, shared proxies) from caching tokens,
-// payment data, audit logs, and other sensitive JSON responses.
-const SENSITIVE_PATH_RE = /^\/api\/(auth|payments|students|reports|audit|receipts|disputes|fee-adjustments|payment-plans|reminders|webhook-endpoints|webhook-deliveries|parent)\b/;
+// ── Cache-Control: default-deny for every /api/* response (#2201) ─────────────
+// Every API response is non-cacheable by default so shared proxies, CDNs and
+// browser disk caches never retain tokens, user lists, analytics, admin data
+// or any other sensitive JSON. Only genuinely public, non-personal endpoints
+// opt in to caching via PUBLIC_CACHE_PATHS below.
+const PUBLIC_CACHE_PATHS = [
+  /^\/api\/public-config(?:\/|$)/,
+  /^\/api\/version(?:\/|$)/,
+  // Public school list (GET /api/schools) — no personal data.
+  /^\/api\/schools\/?$/,
+];
 app.use((req, res, next) => {
-  if (SENSITIVE_PATH_RE.test(req.path)) {
+  if (!req.path.startsWith('/api/')) {
+    return next();
+  }
+  if (PUBLIC_CACHE_PATHS.some((re) => re.test(req.path))) {
+    res.setHeader('Cache-Control', 'public, max-age=60');
+    res.setHeader('Vary', 'Accept-Encoding, Origin');
+  } else {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Pragma', 'no-cache');
   }
