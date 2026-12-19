@@ -164,8 +164,11 @@ describe('Issue #1528: Token refresh security', () => {
       .send({ refreshToken })
       .expect(200);
 
-    // Verify that the new token reflects the current roles
-    expect(accessPayloadFrom(res).roles).toEqual(['read_only']);
+    // Verify that the new token reflects the current roles and identity
+    const payload = accessPayloadFrom(res);
+    expect(payload.roles).toEqual(['read_only']);
+    expect(payload.userId).toBe(testUserId);
+    expect(payload.sub).toBe(testUserId);
   });
 
   it('should reflect school changes in the refreshed access token', async () => {

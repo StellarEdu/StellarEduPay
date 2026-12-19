@@ -178,6 +178,8 @@ describe('issue #1939 — DB user: login → /auth/me → refresh → /auth/me',
     const me2 = await request(app).get('/api/auth/me').set(scoped).set('Cookie', cookieHeader(second.admin));
     expect(me2.status).toBe(200);
     expect(me2.body.userId).toBe(DB_USER_ID);
+    const refreshedPayload = tokenService.verify(second.admin.split('=')[1]);
+    expect(refreshedPayload).toMatchObject({ userId: DB_USER_ID, sub: DB_USER_ID });
   });
 
   test('a login after a tokenVersion bump still works (the new token carries the current version)', async () => {

@@ -71,9 +71,16 @@ async function isSessionRevoked(sid) {
 
 function buildAccessPayload(user) {
   if (!user) throw new Error('buildAccessPayload requires a user');
+  const userId = user._id != null
+    ? String(user._id)
+    : (user.id != null ? String(user.id) : (user.userId != null ? String(user.userId) : null));
+  if (!userId) {
+    throw new Error('buildAccessPayload requires a user id');
+  }
   const payload = {
     role: user.role,
-    userId: user.id || user.userId,
+    userId,
+    sub: userId,
     schoolId: user.schoolId,
     roles: user.roles,
     tokenVersion: user.tokenVersion || 0,

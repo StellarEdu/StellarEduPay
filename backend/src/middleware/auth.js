@@ -63,10 +63,11 @@ async function checkSessionRevoked(decoded) {
   // #1939 — the env super-admin's userId is the literal 'super_admin', which is not
   // an ObjectId; looking it up would throw a CastError and fail every request.
   if (decoded.userId === 'super_admin') return null;
-  if (decoded.role === 'admin' && !decoded.userId && !decoded.sub) return null;
 
   const userId = decoded.userId || decoded.sub || decoded.id;
-  if (!userId) return null;
+  if (!userId) {
+    return { status: 401, body: { error: 'Session identity is missing.', code: 'SESSION_INVALID' } };
+  }
 
   let user;
   try {
