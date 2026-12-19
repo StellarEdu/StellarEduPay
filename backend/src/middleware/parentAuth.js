@@ -20,7 +20,7 @@
 const {
   verifyParentToken,
   verifyParentSession,
-  PARENT_SESSION_COOKIE,
+  SESSION_COOKIE_NAME,
 } = require('../services/parentPortalService');
 
 function _extractToken(req) {
@@ -33,21 +33,34 @@ function _extractToken(req) {
 
 function _extractSession(req) {
   const cookies = req.cookies || {};
-  const value = cookies[PARENT_SESSION_COOKIE];
+  const value = cookies[SESSION_COOKIE_NAME];
   return typeof value === 'string' && value ? value : null;
 }
 
 async function requireParentAuth(req, res, next) {
   try {
     const session = _extractSession(req);
-    const record = session
-      ? await verifyParentSession(session)
-      : await verifyParentToken(_extractToken(req));
+    const headerToken = _extractToken(req);
+    let record;
+    let deviceId = null;
+    if (session) {
+      try {
+        ({ record, deviceId } = await verifyParentSession(session));
+      } catch (err) {
+        // A stale cookie must not lock out a client that still sends the
+        // header during the migration away from sessionStorage (#2186).
+        if (err.status !== 401 || !headerToken) throw err;
+        record = await verifyParentToken(headerToken);
+      }
+    } else {
+      record = await verifyParentToken(headerToken);
+    }
     req.parent = {
       tokenId: record.tokenId,
       schoolId: record.schoolId,
       studentIds: [...record.studentIds],
       expiresAt: record.expiresAt,
+      deviceId,
     };
     req.schoolId = record.schoolId;
     return next();

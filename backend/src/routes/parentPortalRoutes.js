@@ -6,6 +6,7 @@
  *   Parent (magic-link token in X-Parent-Token, or the HttpOnly session
  *   cookie issued by POST /session):
  *     POST /session                             exchange magic token for session cookie
+ *     POST /logout                              clear the session cookie
  *     GET  /me                                  balances, fees, payment plan, preferences
  *     GET  /students/:studentId/payments        payment history
  *     GET  /receipts/:txHash[?format=pdf]       receipt download
@@ -18,6 +19,7 @@
  *     DELETE /links/:tokenId                    revoke one link
  *     POST   /links/revoke-student/:studentId   revoke every link for a student
  *     GET    /links/:tokenId/devices            list active devices for a link
+ *     DELETE /links/:tokenId/devices/:deviceId  revoke one device on a link
  */
 
 const express = require('express');
@@ -63,11 +65,13 @@ router.get('/links', ...staffRead, ctrl.listLinks);
 router.delete('/links/:tokenId', ...staff, auditContext, ctrl.revokeLink);
 router.post('/links/revoke-student/:studentId', ...staff, validateStudentIdParam, auditContext, ctrl.revokeStudentLinks);
 router.get('/links/:tokenId/devices', ...staffRead, ctrl.listLinkDevices);
+router.delete('/links/:tokenId/devices/:deviceId', ...staff, auditContext, ctrl.revokeLinkDevice);
 
 // ── Parent
 // Exchange the long-lived magic-link token for a short-lived HttpOnly session
 // cookie so the token itself is only ever sent once per device.
 router.post('/session', parentSessionLimiter, ctrl.createSession);
+router.post('/logout', parentSessionLimiter, ctrl.logout);
 router.get('/me', parentReadLimiter, requireParentAuth, ctrl.getOverview);
 router.get('/students/:studentId/payments', parentReadLimiter, requireParentAuth, requireLinkedStudent, ctrl.getPaymentHistory);
 router.get('/receipts/:txHash', parentReadLimiter, requireParentAuth, validateTxHashParam, ctrl.getReceipt);
