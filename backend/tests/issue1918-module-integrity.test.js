@@ -19,16 +19,12 @@ const path = require('path');
 const SRC = path.join(__dirname, '..', 'src');
 
 const KNOWN_UNRESOLVED = new Set([
-  'routes/webhookEndpointRoutes.js -> ../middleware/resolveSchool',
   'services/sessionStore.js -> ./authController',
   'services/paymentService.js -> ../config/stellar',
   'services/consistencyScheduler.js -> ./scheduledJob',
   'services/metricsRollupService.js -> ../utils/metrics',
   'services/stuckPaymentReconciliation.js -> ../utils/scheduledJob',
   'services/__tests__/transactionPollingService.test.js -> ../fiatSnapshotService',
-  'controllers/schoolController.js -> ../services/lockoutService',
-  'controllers/schoolController.js -> ../services/mfaService',
-  'controllers/webhookEndpointsController.js -> ../middleware/stepUpMiddleware',
   'controllers/userController.js -> ../services/emailTemplateService',
 ]);
 

@@ -38,6 +38,12 @@ const { createSchool, updateSchool } = require('../src/controllers/schoolControl
 jest.mock('../src/models/schoolModel');
 jest.mock('../src/services/auditService');
 jest.mock('../src/services/stellarAccountVerificationService');
+// Step-up (#2171/#2172) counts failures in authIpBlockService; keep this suite
+// off Redis and the alerting path.
+jest.mock('../src/services/authIpBlockService', () => ({
+  findActiveBlock: jest.fn().mockResolvedValue(null),
+  recordAuthFailure: jest.fn().mockResolvedValue(undefined),
+}));
 // Address changes now read the new wallet's cursor from Horizon (#1799); this
 // suite is about funding warnings, so the cursor lookup is stubbed out.
 jest.mock('../src/services/walletRotationService', () => ({
@@ -59,6 +65,9 @@ function mockReq(body = {}, params = {}) {
     body: { confirmPassword: process.env.ADMIN_PASSWORD, ...body },
     params,
     headers: {},
+    ip: '127.0.0.1',
+    // Env super-admin: step-up checks confirmPassword against ADMIN_PASSWORD.
+    user: { role: 'admin' },
     auditContext: {
       performedBy: 'admin@test.com',
       ipAddress: '127.0.0.1',

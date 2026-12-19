@@ -63,6 +63,7 @@ const {
 const { resolveSchool } = require('../middleware/schoolContext');
 const idempotencyMiddleware = require('../middleware/idempotency');
 const { auditContext } = require('../middleware/auditContext');
+const { requireStepUp } = require('../middleware/stepUpMiddleware');
 const {
   strictLimiter,
   verifyLimiter,
@@ -298,9 +299,10 @@ router.patch("/:txHash/correct-placeholder", requireSchoolAuth(['owner', 'staff'
 
 // Refund lifecycle
 router.post("/:txHash/refund", requireSchoolAuth(['owner', 'staff']), validateTxHashParam, auditContext, initiatePaymentRefund);
-router.post("/refunds/:refundId/approve", requireSchoolAuth(['owner', 'staff']), auditContext, approvePaymentRefund);
+// Approving and completing a refund moves money out: both need a recent step-up (#2171).
+router.post("/refunds/:refundId/approve", requireSchoolAuth(['owner', 'staff']), auditContext, requireStepUp(), approvePaymentRefund);
 router.post("/refunds/:refundId/reject", requireSchoolAuth(['owner', 'staff']), auditContext, rejectPaymentRefund);
-router.post("/refunds/:refundId/complete", requireSchoolAuth(['owner', 'staff']), auditContext, completePaymentRefund);
+router.post("/refunds/:refundId/complete", requireSchoolAuth(['owner', 'staff']), auditContext, requireStepUp(), completePaymentRefund);
 router.get("/:txHash/refunds", requireSchoolAuth(['owner', 'staff', 'read_only']), validateTxHashParam, getPaymentRefunds);
 
 // Payment locking

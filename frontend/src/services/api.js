@@ -1,5 +1,6 @@
 import axios from "axios";
 import { createRefreshHandler } from "./authRefresh";
+import { createStepUpHandler } from "./stepUp";
 import { API_BASE_URL, apiUrl } from "../config/apiBase";
 
 const TIMEOUT_MS = parseInt(process.env.NEXT_PUBLIC_REQUEST_TIMEOUT_MS || "15000", 10);
@@ -98,7 +99,19 @@ const onResponseRejected = createRefreshHandler({
   isAuthUrl: (url) => url.includes("/auth/"),
 });
 
-api.interceptors.response.use((response) => response, onResponseRejected);
+// #2171: answer 401 STEP_UP_REQUIRED by prompting for the password (and TOTP
+// code), exchanging it for a step-up token and replaying the request once.
+// Everything else goes to the refresh handler.
+const onStepUpRequired = createStepUpHandler({
+  requestStepUp: ({ password, mfaCode }) =>
+    api.post("/auth/step-up", { password, ...(mfaCode ? { mfaCode } : {}) }),
+  retry: (config) => api(config),
+});
+
+api.interceptors.response.use(
+  (response) => response,
+  (error) => onStepUpRequired(error) || onResponseRejected(error)
+);
 
 // Export the bare axios instance as the default so callers that need ad-hoc
 // requests (e.g. login.jsx) can use api.post('/auth/login', data) without
@@ -241,12 +254,22 @@ export const cancelPaymentPlan = (studentId) =>
 export const listAnchors = () =>
   api.get('/anchor/anchors');
 
-export const initiateAnchorDeposit = (data) =>
-  api.post('/anchor/initiate', data);
+// #2170: the anchor endpoints need a pay context, either the signed pay-link
+// token or the parent-portal token. The backend uses the student bound to
+// that context.
+function payContextHeaders({ payLinkToken, parentToken } = {}) {
+  if (payLinkToken) return { "X-Pay-Link-Token": payLinkToken };
+  if (parentToken) return { "X-Parent-Token": parentToken };
+  return {};
+}
 
-export const getAnchorDepositStatus = (anchorTxId, sep24Url, anchorId) =>
+export const initiateAnchorDeposit = (data, payContext) =>
+  api.post('/anchor/initiate', data, { headers: payContextHeaders(payContext) });
+
+export const getAnchorDepositStatus = (anchorTxId, sep24Url, anchorId, payContext) =>
   api.get(`/anchor/status/${encodeURIComponent(anchorTxId)}`, {
     params: { sep24Url, anchorId },
+    headers: payContextHeaders(payContext),
   });
 
 // Restored from 0062de7 (#1789): the merge of #1668 dropped these helpers, which

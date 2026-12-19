@@ -46,6 +46,13 @@ export function createRefreshHandler({ refresh, retry, redirectToLogin, isAuthUr
       return Promise.reject(error);
     }
 
+    // #2171: a step-up challenge means the session is valid but the action
+    // needs a fresh password confirmation. Refreshing cannot satisfy it, and a
+    // failed refresh would wrongly log the user out.
+    if (error?.response?.data?.code === "STEP_UP_REQUIRED") {
+      return Promise.reject(error);
+    }
+
     original._retry = true;
 
     // A refresh is already running — park this request and replay it after.
