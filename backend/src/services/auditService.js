@@ -2,6 +2,7 @@
 
 const crypto = require('crypto');
 const AuditLog = require('../models/auditLogModel');
+const SystemConfig = require('../models/systemConfigModel');
 const logger = require('../utils/logger');
 
 // HMAC key for entry hashes. Falls back to JWT_SECRET so no new env var is
@@ -322,12 +323,126 @@ async function exportAuditLogs(filters = {}) {
     .bypassTenantScope();
 }
 
+/** How many entries one archive update touches at a time. */
+const ARCHIVE_BATCH_SIZE = parseInt(process.env.AUDIT_ARCHIVE_BATCH_SIZE, 10) || 1000;
+
+/** SystemConfig key holding the archived-segment boundary for a school. */
+function _archiveBoundaryKey(schoolId) {
+  return `audit:archive_boundary:${schoolId}`;
+}
+
+/**
+ * archiveAuditLogs — apply the retention policy (#885, #1609, #2181).
+ *
+ * Entries older than `retentionDays` are flagged `archived: true` so they can
+ * be offloaded to cold storage. Nothing is ever deleted or rewritten: the
+ * `archived` flag is not part of the hashed fields, so verifyAuditChain keeps
+ * passing over archived and live entries alike.
+ *
+ * Archiving happens per school and always covers a whole chain segment: every
+ * entry with seq <= the highest seq older than the cut-off. That keeps the
+ * archived part of each chain contiguous, so a cold-storage export can be
+ * verified on its own. The last archived entry (seq + entryHash) is recorded
+ * in SystemConfig as the boundary where the live chain continues.
+ *
+ * A failure for one school is logged and does not stop the others.
+ *
+ * @param {number} retentionDays
+ * @returns {Promise<{ cutoff: Date, archived: number, schools: number, failed: number }>}
+ */
+async function archiveAuditLogs(retentionDays) {
+  const days = Number(retentionDays);
+  if (!Number.isFinite(days) || days <= 0) {
+    throw new TypeError('archiveAuditLogs: retentionDays must be a positive number');
+  }
+  const cutoff = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+
+  // Cross-school maintenance job: intentionally spans every tenant.
+  const schoolIds = await AuditLog.distinct('schoolId', {
+    archived: { $ne: true },
+    createdAt: { $lt: cutoff },
+  }).bypassTenantScope();
+
+  let archived = 0;
+  let schools = 0;
+  let failed = 0;
+
+  for (const schoolId of schoolIds) {
+    try {
+      const boundary = await AuditLog.findOne({ schoolId, createdAt: { $lt: cutoff } })
+        .sort({ seq: -1 })
+        .select('seq entryHash')
+        .lean();
+      if (!boundary) continue;
+
+      let schoolArchived = 0;
+      for (;;) {
+        const batch = await AuditLog.find({
+          schoolId,
+          archived: { $ne: true },
+          seq: { $lte: boundary.seq },
+        })
+          .sort({ seq: 1 })
+          .limit(ARCHIVE_BATCH_SIZE)
+          .select('_id')
+          .lean();
+        if (batch.length === 0) break;
+
+        const res = await AuditLog.updateMany(
+          { schoolId, _id: { $in: batch.map((d) => d._id) } },
+          { $set: { archived: true } },
+        );
+        schoolArchived += (res && (res.modifiedCount ?? res.nModified)) || 0;
+        if (batch.length < ARCHIVE_BATCH_SIZE) break;
+      }
+
+      const key = _archiveBoundaryKey(schoolId);
+      await SystemConfig.updateOne(
+        { key },
+        {
+          $set: {
+            key,
+            value: {
+              seq: boundary.seq,
+              entryHash: boundary.entryHash,
+              cutoff: cutoff.toISOString(),
+              archivedAt: new Date().toISOString(),
+            },
+          },
+        },
+        { upsert: true },
+      );
+
+      archived += schoolArchived;
+      schools += 1;
+    } catch (err) {
+      failed += 1;
+      logger.error('[AuditService] Failed to archive audit logs for school', {
+        schoolId,
+        error: err.message,
+      });
+    }
+  }
+
+  if (archived > 0 || failed > 0) {
+    logger.info('[AuditService] Audit log archive run complete', {
+      cutoff: cutoff.toISOString(),
+      archived,
+      schools,
+      failed,
+    });
+  }
+
+  return { cutoff, archived, schools, failed };
+}
+
 module.exports = {
   logAudit,
   getAuditLogs,
   getRecentAuditLogs,
   verifyAuditChain,
   exportAuditLogs,
+  archiveAuditLogs,
   getAuditHealth,
   _resetAuditFailureCount,
   _computeEntryHash,
