@@ -645,11 +645,23 @@ function recordEmailSendFailure(category) {
   }
 }
 
+// csp_violations_total{directive} — Content-Security-Policy violations reported
+// by real browsers via /api/csp-report (legacy report-uri and the Reporting
+// API). #2202: this is the only signal for XSS attempts or third-party script
+// injection on the frontend, so it must be observable.
+const cspViolationsTotal = new client.Counter({
+  name: 'csp_violations_total',
+  help: 'Number of Content-Security-Policy violations reported by browsers, by violated directive',
+  labelNames: ['directive'],
+  registers: [registry],
+});
+
 module.exports = {
   registry,
   buildInfoGauge,
   emailSendFailuresTotal,
   recordEmailSendFailure,
+  cspViolationsTotal,
   schoolWalletWarningGauge,
   syncHorizonCallsTotal,
   syncHorizonCallsPerRun,

@@ -106,6 +106,16 @@ async function _redisBucketCount(redis, redisKeyPrefix, clientKey, bucket, ttlSe
 // The `name` option is required (#1523) to namespace keys per limiter,
 // preventing cross-limiter counter collisions. E.g., 'verify', 'sync', 'general'.
 function rl(windowMs, max, message = RL_MSG, opts = {}) {
+  if (typeof windowMs !== 'number' || !Number.isFinite(windowMs) || windowMs <= 0) {
+    throw new TypeError(
+      `rl(): windowMs must be a positive finite number, got ${typeof windowMs} (${String(windowMs)})`
+    );
+  }
+  if (typeof max !== 'number' || !Number.isFinite(max) || max <= 0) {
+    throw new TypeError(
+      `rl(): max must be a positive finite number, got ${typeof max} (${String(max)})`
+    );
+  }
   const memoryStore = _createFallbackStore(windowMs);
   const keyGenerator = opts.keyGenerator || ((req) => req.ip);
   const ttlSec = Math.ceil((windowMs * 2) / 1000) + 1;
