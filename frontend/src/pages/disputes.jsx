@@ -173,7 +173,6 @@ function EvidenceList({ evidence }) {
 function DisputeCard({ dispute, expanded, onToggle, onResolved }) {
   const { t } = useTranslation();
   const canResolve = dispute.status === "open" || dispute.status === "under_review";
-=======
 
   return (
     <div className="card" style={{ marginBottom: "0.75rem" }}>
