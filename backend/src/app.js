@@ -171,6 +171,10 @@ app.use(cors({
     'X-Request-ID',
     // #1637: parent portal magic-link token (never sent in the query string)
     'X-Parent-Token',
+    // #2171: short-lived step-up token from POST /api/auth/step-up
+    'X-Step-Up',
+    // #2170: signed pay-link token, the pay context for /api/anchor
+    'X-Pay-Link-Token',
   ],
   // Issue #1584: Expose response headers so the browser JS can read them.
   // Rate-limit headers let the frontend back off gracefully; correlation IDs

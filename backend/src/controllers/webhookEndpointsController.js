@@ -9,7 +9,7 @@ const { validateWebhookUrl } = require('../utils/validateWebhookUrl');
 const { logAudit } = require('../services/auditService');
 const { fireWebhook, sendTestDelivery } = require('../services/webhookService');
 const { parseOverlapSeconds, applySecretRotation } = require('../services/webhookEndpointService');
-const { requireStepUp } = require('../middleware/stepUpMiddleware');
+const { checkStepUp } = require('../middleware/stepUpMiddleware');
 const logger = require('../utils/logger').child('WebhookEndpointsController');
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -59,10 +59,8 @@ async function createEndpoint(req, res, next) {
     const schoolId = _callerSchoolId(req);
     if (!schoolId) return res.status(400).json({ error: 'schoolId required', code: 'MISSING_SCHOOL_ID' });
 
-    // Creating an endpoint points outbound payment data at a new URL — require
-    // step-up confirmation, same helper as wallet rotation.
-    const stepUpError = await requireStepUp(req);
-    if (stepUpError) return res.status(stepUpError.status).json(stepUpError.body);
+    // Step-up confirmation for creating an endpoint is enforced by
+    // requireStepUp() on the route (#2171).
 
     const { url, secret, subscribedEvents, isActive = true, description, signatureVersions } = req.body;
 
@@ -177,11 +175,12 @@ async function updateEndpoint(req, res, next) {
     const { url, secret, subscribedEvents, isActive, description, signatureVersions, overlapSeconds } = req.body;
     let secretOverlapSeconds = null;
 
-    if (url !== undefined && url !== endpoint.url) {
-      // Changing the delivery URL redirects future payment data — require
-      // step-up confirmation, same helper as wallet rotation.
-      const stepUpError = await requireStepUp(req);
-      if (stepUpError) return res.status(stepUpError.status).json(stepUpError.body);
+    if ((url !== undefined && url !== endpoint.url) || secret !== undefined) {
+      // Changing the delivery URL redirects future payment data, and setting
+      // the secret lets the caller forge or read signatures: both need a
+      // recent step-up (#2171). Other field edits do not.
+      const stepUpDenied = await checkStepUp(req);
+      if (stepUpDenied) return res.status(stepUpDenied.status).json(stepUpDenied.body);
     }
 
     if (url !== undefined) {

@@ -39,15 +39,27 @@ async function listAnchors(req, res, next) {
 
 /**
  * POST /api/anchor/initiate
- * Body: { studentId, anchorId }
+ * Body: { anchorId, studentId? }
  * Returns: { interactiveUrl, anchorTxId }
+ *
+ * The student always comes from req.payContext, set by requirePayContext
+ * (#2170). A body studentId is only a selector, already checked against the
+ * context by the middleware; it is never trusted on its own.
  */
 async function initiateDeposit(req, res, next) {
   try {
-    const { studentId, anchorId } = req.body;
-    if (!studentId || !anchorId) {
+    const studentId = req.payContext && req.payContext.studentId;
+    if (!studentId) {
+      return res.status(401).json({
+        error: 'A pay link or parent portal session is required to start a payment.',
+        code: 'PAY_CONTEXT_REQUIRED',
+      });
+    }
+
+    const { anchorId } = req.body || {};
+    if (!anchorId) {
       return res.status(400).json({
-        error: 'studentId and anchorId are required',
+        error: 'anchorId is required',
         code: 'VALIDATION_ERROR',
       });
     }

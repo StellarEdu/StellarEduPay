@@ -7,6 +7,8 @@
  *
  * Props:
  *   studentId  {string}  — student to pay for
+ *   payContext {object}  — { payLinkToken } or { parentToken }; required by the
+ *                          backend (#2170)
  *   onComplete {function} — called with { anchorTxId, stellarTxHash } on success
  *   onCancel   {function} — called if the parent dismisses the flow
  */
@@ -28,7 +30,9 @@ const STATUS_MESSAGES = {
   expired:               "The deposit session expired. Please start over.",
 };
 
-export default function AnchorPaymentFlow({ studentId, onComplete, onCancel }) {
+// payContext (#2170): { payLinkToken } or { parentToken }. The backend refuses
+// deposits without one and uses the student bound to it.
+export default function AnchorPaymentFlow({ studentId, payContext, onComplete, onCancel }) {
   const [anchors, setAnchors]         = useState([]);
   const [loadingAnchors, setLoading]  = useState(true);
   const [anchorsError, setAnchorsErr] = useState(null);
@@ -79,7 +83,7 @@ export default function AnchorPaymentFlow({ studentId, onComplete, onCancel }) {
     }
 
     try {
-      const r = await getAnchorDepositStatus(anchorTxId, sep24Url, selectedAnchor.id);
+      const r = await getAnchorDepositStatus(anchorTxId, sep24Url, selectedAnchor.id, payContext);
       const { status, stellarTxHash } = r.data;
       setDepStatus(status);
 
@@ -99,7 +103,7 @@ export default function AnchorPaymentFlow({ studentId, onComplete, onCancel }) {
     }
 
     pollTimerRef.current = setTimeout(pollStatus, POLL_INTERVAL_MS);
-  }, [anchorTxId, sep24Url, selectedAnchor, onComplete]);
+  }, [anchorTxId, sep24Url, selectedAnchor, payContext, onComplete]);
 
   useEffect(() => {
     if (polling && anchorTxId) {
@@ -119,7 +123,7 @@ export default function AnchorPaymentFlow({ studentId, onComplete, onCancel }) {
       const r = await initiateAnchorDeposit({
         studentId,
         anchorId: selectedAnchor.id,
-      });
+      }, payContext);
       const { interactiveUrl, anchorTxId: txId, sep24Url: s24 } = r.data;
 
       setAnchorTxId(txId);

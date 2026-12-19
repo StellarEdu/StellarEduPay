@@ -13,8 +13,9 @@
  *
  * Hardening (Issue #1953):
  *  - `POST /initiate` and `GET /status/:anchorTxId` require a valid pay
- *    context: a pay-link token or parent-portal token, or (for anonymous use)
- *    a CAPTCHA / proof-of-work proof.
+ *    context (#2170): a signed pay-link token or a parent-portal credential.
+ *    See middleware/payContext.js. The deposit is always created for the
+ *    student bound to that context.
  *  - Per-IP and per-school rate limiters throttle the outbound-work endpoints
  *    so the backend cannot be used for SSRF amplification or to burn the
  *    anchor's rate limits.
@@ -56,7 +57,7 @@ const anchorSchoolLimiter = rl({
 });
 
 // Outbound-work endpoints: throttle per IP and per school, and require a
-// valid pay context (pay-link token / parent-portal token / CAPTCHA or PoW).
+// valid pay context (pay-link token or parent-portal credential).
 const outboundGuards = [
   anchorIpLimiter,
   anchorSchoolLimiter,

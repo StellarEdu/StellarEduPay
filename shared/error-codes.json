@@ -461,6 +461,31 @@
       "retryable": true,
       "userMessageKey": "errors.PAYMENT_LOCKED"
     },
+    "PAY_CONTEXT_AMBIGUOUS": {
+      "category": "validation",
+      "retryable": false,
+      "userMessageKey": "errors.PAY_CONTEXT_AMBIGUOUS"
+    },
+    "PAY_CONTEXT_INVALID": {
+      "category": "auth",
+      "retryable": false,
+      "userMessageKey": "errors.PAY_CONTEXT_INVALID"
+    },
+    "PAY_CONTEXT_REQUIRED": {
+      "category": "auth",
+      "retryable": false,
+      "userMessageKey": "errors.PAY_CONTEXT_REQUIRED"
+    },
+    "PAY_CONTEXT_SCHOOL_MISMATCH": {
+      "category": "auth",
+      "retryable": false,
+      "userMessageKey": "errors.PAY_CONTEXT_SCHOOL_MISMATCH"
+    },
+    "PAY_CONTEXT_STUDENT_MISMATCH": {
+      "category": "auth",
+      "retryable": false,
+      "userMessageKey": "errors.PAY_CONTEXT_STUDENT_MISMATCH"
+    },
     "PDF_GENERATION_ERROR": {
       "category": "system",
       "retryable": false,
@@ -561,10 +586,20 @@
       "retryable": true,
       "userMessageKey": "errors.STELLAR_NETWORK_ERROR"
     },
+    "STEP_UP_FAILED": {
+      "category": "auth",
+      "retryable": false,
+      "userMessageKey": "errors.STEP_UP_FAILED"
+    },
     "STEP_UP_REQUIRED": {
       "category": "auth",
       "retryable": false,
       "userMessageKey": "errors.STEP_UP_REQUIRED"
+    },
+    "STEP_UP_UNAVAILABLE": {
+      "category": "availability",
+      "retryable": true,
+      "userMessageKey": "errors.STEP_UP_UNAVAILABLE"
     },
     "STUDENT_ID_GENERATION_FAILED": {
       "category": "resource",

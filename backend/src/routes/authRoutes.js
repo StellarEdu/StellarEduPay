@@ -8,6 +8,7 @@ const {
 } = require('../controllers/mfaController');
 const { requireSchoolAuth } = require('../middleware/auth');
 const { auditContext } = require('../middleware/auditContext');
+const { handleStepUp } = require('../middleware/stepUpMiddleware');
 
 const router = express.Router();
 
@@ -51,6 +52,18 @@ router.post('/change-password', requireSchoolAuth(), auditContext, handleChangeP
 router.get('/sessions', requireSchoolAuth(), handleListSessions);
 // #1554 — session revocation changes auth state; attribute the actor.
 router.delete('/sessions/:sessionId', requireSchoolAuth(), auditContext, handleRevokeSession);
+
+// ── Step-up re-authentication (#2171) ─────────────────────────────────────────
+// Re-confirm password (+ TOTP when enrolled) and receive a short-lived token
+// for the X-Step-Up header. Failures count towards a per-user lockout in the
+// middleware; this limiter is the per-IP backstop.
+const stepUpLimiter = rl(
+  15 * 60 * 1000,
+  20,
+  { error: 'Too many identity confirmation attempts, please try again later.', code: 'RATE_LIMIT_EXCEEDED' },
+  { name: 'auth:step-up' }
+);
+router.post('/step-up', stepUpLimiter, requireSchoolAuth(), auditContext, handleStepUp);
 
 // #1946 — The school-level MFA endpoints (/mfa/setup, /mfa/verify,
 // /mfa/disable, /mfa/backup-codes/regenerate) were removed. They managed a
