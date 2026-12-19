@@ -24,6 +24,27 @@ The `ADMIN_USERNAME` / `ADMIN_PASSWORD(_HASH)` account can act on every tenant, 
 
 Enrolment verify (`POST /api/auth/mfa/user/verify`) and disable (`POST /api/auth/mfa/user/disable`) accept a TOTP code from an authenticated session. Wrong codes count towards the account's login lockout: after five failures in 15 minutes the account returns `429 ACCOUNT_LOCKED` regardless of source IP. Each wrong code writes an `MFA_FAILURE` audit row (`severity: high`), and login-time MFA failures do the same. `POST /api/auth/refresh` and `POST /api/auth/logout` are limited to 60 requests per minute per IP.
 
+## Step-up re-authentication (#2171, #2172)
+
+A valid session is not enough for actions a session thief would take first. These need the caller to have re-confirmed their identity in the last 5 minutes:
+
+- `POST /api/webhook-endpoints`, `POST /api/webhook-endpoints/:id/rotate-secret`, and `PUT /api/webhook-endpoints/:id` when it changes `url` or `secret`
+- `PATCH /api/schools/:slug` when it changes `stellarAddress`, `PUT /api/schools/:schoolId/stellar-address`, `PUT /api/schools/:schoolId/webhook-secret`
+- `POST /api/payments/refunds/:refundId/approve` and `.../complete`
+
+There is one implementation, `backend/src/middleware/stepUpMiddleware.js`. A request passes when it carries either of these:
+
+1. **`X-Step-Up: <token>`.** Get the token from `POST /api/auth/step-up` with `{ "password": "...", "mfaCode": "123456" }`. The `mfaCode` is needed only when MFA is enabled. The token lasts 5 minutes and works only for the user and session that requested it. It is signed with its own key, so an access token is never accepted in its place.
+2. **Inline credentials.** `confirmPassword` (plus `mfaCode`) in the request body. This keeps older clients working.
+
+If neither is present, the response is `401 STEP_UP_REQUIRED`. The frontend handles this code by asking the user for their password (and code), then replaying the request with `X-Step-Up`.
+
+- **Password.** For DB users it is checked with bcrypt against the stored hash. For the env super-admin it is checked against `ADMIN_PASSWORD_HASH`, or `ADMIN_PASSWORD` when no hash is set.
+- **TOTP.** DB users go through the same replay-protected verifier as login (`mfaLastUsedStep`, #1944). The env super-admin uses `ADMIN_TOTP_SECRET`.
+- **Lockout.** Wrong passwords and wrong codes are counted in `authIpBlockService` for each (IP, user) pair. After five failures in 5 minutes, step-up for that pair is blocked for 15 minutes, even with the right password.
+- **Fails closed.** If the lockout store cannot be read, or a failure cannot be recorded, the step-up is refused with `503 STEP_UP_UNAVAILABLE`. The request does not go ahead without the check.
+- **Audit.** Each attempt writes a `step_up_verification` audit row with result `success` or `failure`.
+
 ## Password policy (#1948)
 
 One policy, in `backend/src/utils/passwordPolicy.js`, applies to change-password, set-password (invitation), reset-password and `scripts/hash-admin-password.js`:

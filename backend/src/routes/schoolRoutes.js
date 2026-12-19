@@ -32,7 +32,7 @@ function adminAuthForInactive(req, res, next) {
 // getAllSchools can return the extended projection to super-admins only; anonymous
 // callers still get the public allow-list.
 router.get('/',                 optionalAdminAuth, adminAuthForInactive, getAllSchools);
-router.get('/:schoolId',        getSchool);
+router.get('/:schoolId',        optionalAdminAuth, getSchool);
 
 // Admin-only write endpoints — require JWT auth
 router.post('/',                requireAdminAuth, auditContext, createSchool);

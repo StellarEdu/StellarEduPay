@@ -356,12 +356,69 @@ async function generateReconciliationReport(schoolId) {
   }
 }
 
+/** Schools fetched per page by generateAllReconciliationReports. */
+const REPORT_SCHOOL_PAGE_SIZE = 100;
+
+/**
+ * Generate a reconciliation report for every active school (#2182).
+ *
+ * Pages through active schools by _id so memory stays flat however many
+ * schools exist. A failure for one school is logged and counted, and never
+ * stops the others.
+ *
+ * @returns {Promise<{ schools: number, generated: number, skipped: number, failed: Array<{ schoolId: string, error: string }> }>}
+ */
+async function generateAllReconciliationReports() {
+  const summary = { schools: 0, generated: 0, skipped: 0, failed: [] };
+  let lastId = null;
+
+  for (;;) {
+    const query = { isActive: true };
+    if (lastId) query._id = { $gt: lastId };
+    const page = await School.find(query, 'schoolId')
+      .sort({ _id: 1 })
+      .limit(REPORT_SCHOOL_PAGE_SIZE)
+      .lean();
+    if (page.length === 0) break;
+
+    for (const school of page) {
+      summary.schools += 1;
+      try {
+        const report = await generateReconciliationReport(school.schoolId);
+        if (report) summary.generated += 1;
+        else summary.skipped += 1;
+      } catch (err) {
+        summary.failed.push({ schoolId: school.schoolId, error: err.message });
+      }
+    }
+
+    lastId = page[page.length - 1]._id;
+    if (page.length < REPORT_SCHOOL_PAGE_SIZE) break;
+  }
+
+  if (summary.failed.length > 0) {
+    logger.warn('Reconciliation reports failed for some schools', {
+      failed: summary.failed.length,
+      schoolIds: summary.failed.map((f) => f.schoolId),
+    });
+  }
+  logger.info('Reconciliation reports generated', {
+    schools: summary.schools,
+    generated: summary.generated,
+    skipped: summary.skipped,
+    failed: summary.failed.length,
+  });
+
+  return summary;
+}
+
 module.exports = {
   reconcileAll,
   runReconciliationIfDue,
   startReconciliationScheduler,
   stopReconciliationScheduler,
   generateReconciliationReport,
+  generateAllReconciliationReports,
   getLastRunAt,
   setLastRunAt,
 };

@@ -1,6 +1,6 @@
 'use strict';
 
-const mongoose = require('mongoose');
+const lock = require('./distributedLock');
 const logger = require('../utils/logger');
 const SystemConfig = require('../models/systemConfigModel');
 const { register, Gauge } = require('prom-client');
@@ -101,137 +101,223 @@ function stopDurableJobs() {
   }
 }
 
+const LEADER_LOCK_KEY = 'scheduler:leader';
+const LEADER_LOCK_TTL_MS = parseInt(process.env.LEADER_LOCK_TTL_MS, 10) || 30_000;
+const LEADER_RENEW_INTERVAL_MS = parseInt(process.env.LEADER_RENEW_INTERVAL_MS, 10) || 15_000;
+const LEADER_ACQUIRE_INTERVAL_MS = parseInt(process.env.LEADER_ACQUIRE_INTERVAL_MS, 10) || 10_000;
+
 /**
  * Leader election service.
  *
- * Uses a MongoDB-based lock to ensure only one instance runs leader-only
- * schedulers at a time. When leadership is acquired the leader schedulers are
- * started; when it is lost they are stopped.
+ * Uses the distributed lock (Redis, with fencing tokens) to ensure only one
+ * instance runs leader-only schedulers at a time. When leadership is acquired
+ * the registered `onElected` callbacks and schedulers are started, together
+ * with the durable jobs; when it is lost (or on stop) they are stopped.
+ *
+ * The module exports a ready-to-use singleton (`require('./leaderElection')`)
+ * whose API is `register(onElected, onDemoted)`, `registerScheduler({ start,
+ * stop })`, `start()`, `stop()`, `isLeader()`, `getFencingToken()` and
+ * `getTenureSeconds()`. The class itself is exported as `LeaderElection` so
+ * tests can build an instance around a fake lock store.
  */
 class LeaderElection {
   constructor(options = {}) {
-    this.lockId = options.lockId || 'leader-election';
-    this.leaseDurationMs = options.leaseDurationMs || 30 * 1000;
-    this.renewIntervalMs = options.renewIntervalMs || 10 * 1000;
-    this.isLeader = false;
-    this.renewTimer = null;
-    this.schedulers = [];
-  }
+    this.lock = options.lock || lock;
+    this.lockKey = options.lockKey || LEADER_LOCK_KEY;
+    this.lockTtlMs = options.lockTtlMs || LEADER_LOCK_TTL_MS;
+    this.renewIntervalMs = options.renewIntervalMs || LEADER_RENEW_INTERVAL_MS;
+    this.acquireIntervalMs = options.acquireIntervalMs || LEADER_ACQUIRE_INTERVAL_MS;
+    // Durable jobs are process-wide; only the singleton drives them by default.
+    this.manageDurableJobs = options.manageDurableJobs !== undefined ? options.manageDurableJobs : true;
 
-  async acquireLock() {
-    const now = new Date();
-    const expiresAt = new Date(now.getTime() + this.leaseDurationMs);
+    this._isLeader = false;
+    // Wall-clock ms at which the current leadership term began; null when not
+    // the leader. Drives leader_election_tenure_seconds (#1378).
+    this._leaderSince = null;
+    this._token = null;
+    this._fencingToken = null;
+    this._renewTimer = null;
+    this._acquireTimer = null;
+    this._running = false;
+    this._resetCallbacks();
 
-    try {
-      const result = await SystemConfig.findOneAndUpdate(
-        {
-          key: this.lockId,
-          $or: [{ value: { $exists: false } }, { expiresAt: { $lt: now } }],
-        },
-        { $set: { key: this.lockId, value: 'locked', expiresAt } },
-        { upsert: true, new: true }
-      );
-      return !!result;
-    } catch (err) {
-      // Duplicate key on upsert means another instance holds the lock.
-      if (err && err.code === 11000) return false;
-      throw err;
+    // Bind the public API so methods can be passed around / destructured.
+    for (const name of [
+      'register', 'registerScheduler', 'start', 'stop',
+      'isLeader', 'getFencingToken', 'getTenureSeconds',
+    ]) {
+      this[name] = this[name].bind(this);
     }
   }
 
-  async renewLock() {
-    const now = new Date();
-    const expiresAt = new Date(now.getTime() + this.leaseDurationMs);
-    const result = await SystemConfig.findOneAndUpdate(
-      { key: this.lockId, value: 'locked' },
-      { $set: { expiresAt } },
-      { new: true }
-    );
-    return !!result;
+  _resetCallbacks() {
+    this._callbacks = { onElected: [], onDemoted: [] };
   }
 
-  async releaseLock() {
-    await SystemConfig.updateOne(
-      { key: this.lockId, value: 'locked' },
-      { $set: { value: '', expiresAt: new Date(0) } }
-    );
+  /** Register callbacks run when this instance gains / loses leadership. */
+  register(onElected, onDemoted) {
+    if (typeof onElected === 'function') this._callbacks.onElected.push(onElected);
+    if (typeof onDemoted === 'function') this._callbacks.onDemoted.push(onDemoted);
   }
 
+  /** Register a scheduler object exposing `start()` and/or `stop()`. */
   registerScheduler(scheduler) {
-    this.schedulers.push(scheduler);
+    if (!scheduler) return;
+    this.register(
+      typeof scheduler.start === 'function' ? () => scheduler.start() : null,
+      typeof scheduler.stop === 'function' ? () => scheduler.stop() : null
+    );
   }
 
-  startLeaderSchedulers() {
-    for (const scheduler of this.schedulers) {
+  _runCallbacks(kind) {
+    for (const cb of this._callbacks[kind]) {
       try {
-        if (typeof scheduler.start === 'function') scheduler.start();
+        cb();
       } catch (err) {
-        logger.error(`Failed to start scheduler: ${err.message}`);
+        logger.error(`Leader ${kind} callback failed: ${err.message}`);
       }
     }
-    startDurableJobs();
   }
 
-  stopLeaderSchedulers() {
-    for (const scheduler of this.schedulers) {
-      try {
-        if (typeof scheduler.stop === 'function') scheduler.stop();
-      } catch (err) {
-        logger.error(`Failed to stop scheduler: ${err.message}`);
-      }
+  async _tryAcquire() {
+    if (this._isLeader) return true;
+    const acquired = await this.lock.acquire(this.lockKey, this.lockTtlMs);
+    if (acquired && !this._isLeader) {
+      this._isLeader = true;
+      this._leaderSince = Date.now();
+      this._token = acquired.token;
+      this._fencingToken = acquired.fencingToken;
+      logger.info(`Elected leader (fencingToken=${acquired.fencingToken}) — starting leader schedulers`);
+      this._startRenew();
+      this._runCallbacks('onElected');
+      if (this.manageDurableJobs) startDurableJobs();
     }
-    stopDurableJobs();
+    return !!acquired;
+  }
+
+  async _renew() {
+    if (!this._isLeader || !this._token) return;
+    const renewed = await this.lock.renew(this.lockKey, this._token, this.lockTtlMs);
+    if (!renewed) {
+      logger.warn('Lost leadership — lock taken by another instance');
+      this._demote();
+    }
+  }
+
+  _demote() {
+    this._isLeader = false;
+    this._leaderSince = null;
+    this._token = null;
+    this._fencingToken = null;
+    this._stopRenew();
+    logger.info('Demoted from leader — stopping leader schedulers');
+    this._runCallbacks('onDemoted');
+    if (this.manageDurableJobs) stopDurableJobs();
+  }
+
+  _startRenew() {
+    this._stopRenew();
+    this._renewTimer = setInterval(() => {
+      this._renew().catch((err) => logger.error(`Leader lock renew failed: ${err.message}`));
+    }, this.renewIntervalMs);
+    if (this._renewTimer.unref) this._renewTimer.unref();
+  }
+
+  _stopRenew() {
+    if (this._renewTimer) {
+      clearInterval(this._renewTimer);
+      this._renewTimer = null;
+    }
+  }
+
+  _startAcquire() {
+    this._stopAcquire();
+    this._acquireTimer = setInterval(() => {
+      this._tryAcquire().catch((err) => logger.error(`Leader election error: ${err.message}`));
+    }, this.acquireIntervalMs);
+    if (this._acquireTimer.unref) this._acquireTimer.unref();
+  }
+
+  _stopAcquire() {
+    if (this._acquireTimer) {
+      clearInterval(this._acquireTimer);
+      this._acquireTimer = null;
+    }
   }
 
   async start() {
-    const acquired = await this.acquireLock();
-    if (acquired) {
-      this.isLeader = true;
-      logger.info('Acquired leader lock');
-      this.startLeaderSchedulers();
+    if (this._running) return;
+    this._running = true;
+
+    const redisEnabled = Boolean(process.env.REDIS_HOST);
+    const replicaCount = parseInt(process.env.REPLICA_COUNT || '1', 10);
+
+    if (!redisEnabled && replicaCount > 1) {
+      logger.error(
+        '[CRITICAL] Leader election: REDIS_HOST is not configured, but REPLICA_COUNT > 1. ' +
+        'Refusing to start leader election without distributed locks: every replica would ' +
+        'believe it is the leader and run all leader-only schedulers N times per cycle.'
+      );
+      this._running = false;
+      throw new Error('Leader election requires Redis when REPLICA_COUNT > 1');
     }
 
-    this.renewTimer = setInterval(async () => {
-      try {
-        if (this.isLeader) {
-          const renewed = await this.renewLock();
-          if (!renewed) {
-            logger.warn('Lost leader lock');
-            this.isLeader = false;
-            this.stopLeaderSchedulers();
-          }
-        } else {
-          const acquiredNow = await this.acquireLock();
-          if (acquiredNow) {
-            this.isLeader = true;
-            logger.info('Acquired leader lock');
-            this.startLeaderSchedulers();
-          }
-        }
-      } catch (err) {
-        logger.error(`Leader election error: ${err.message}`);
-      }
-    }, this.renewIntervalMs);
-    if (this.renewTimer.unref) this.renewTimer.unref();
+    logger.info(
+      `Starting leader election (redis=${redisEnabled}, replicas=${replicaCount}, ` +
+      `ttl=${this.lockTtlMs}ms, renew=${this.renewIntervalMs}ms, acquire=${this.acquireIntervalMs}ms)`
+    );
+
+    let acquired = false;
+    try {
+      acquired = await this._tryAcquire();
+    } catch (err) {
+      logger.error(`Initial leader election attempt failed: ${err.message}`);
+    }
+    if (!acquired) logger.info('Did not win initial election — will retry periodically');
+    this._startAcquire();
   }
 
   async stop() {
-    if (this.renewTimer) {
-      clearInterval(this.renewTimer);
-      this.renewTimer = null;
+    this._running = false;
+    this._stopAcquire();
+    if (this._isLeader) {
+      const token = this._token;
+      this._demote();
+      if (token) {
+        try {
+          await this.lock.release(this.lockKey, token);
+        } catch (err) {
+          logger.error(`Leader lock release failed: ${err.message}`);
+        }
+      }
     }
-    this.stopLeaderSchedulers();
-    if (this.isLeader) {
-      await this.releaseLock();
-      this.isLeader = false;
-    }
+    this._resetCallbacks();
+    logger.info('Leader election stopped');
+  }
+
+  isLeader() {
+    return this._isLeader;
+  }
+
+  getFencingToken() {
+    return this._fencingToken;
+  }
+
+  /** Seconds this instance has continuously held leadership; 0 when not leader. */
+  getTenureSeconds() {
+    if (!this._isLeader || this._leaderSince === null) return 0;
+    return Math.max(0, (Date.now() - this._leaderSince) / 1000);
   }
 }
 
-module.exports = LeaderElection;
+// Ready-made singleton used by app.js, shutdownManager and the metrics gauges.
+const instance = new LeaderElection();
+
+module.exports = instance;
 module.exports.LeaderElection = LeaderElection;
 module.exports.registerDurableJob = registerDurableJob;
 module.exports.startDurableJobs = startDurableJobs;
 module.exports.stopDurableJobs = stopDurableJobs;
 module.exports.runDurableJobs = runDurableJobs;
 module.exports.JOB_CHECK_INTERVAL_MS = JOB_CHECK_INTERVAL_MS;
+module.exports.LEADER_LOCK_KEY = LEADER_LOCK_KEY;

@@ -656,12 +656,38 @@ const cspViolationsTotal = new client.Counter({
   registers: [registry],
 });
 
+// auth_refresh_reuse_detected_total{within_grace} — refresh-token reuse
+// detections (#2197). `within_grace="true"` means a consumed token was
+// presented inside the reuse grace window (typically a concurrent tab
+// refresh); `within_grace="false"` means the family was revoked.
+const authRefreshReuseDetectedTotal = new client.Counter({
+  name: 'auth_refresh_reuse_detected_total',
+  help: 'Number of refresh token reuse detections, labelled by whether they fell within the grace window',
+  labelNames: ['within_grace'],
+  registers: [registry],
+});
+
+/**
+ * Record a refresh-token reuse detection. Never throws — metrics must not
+ * break the auth path.
+ * @param {boolean} withinGrace whether the reuse fell inside the grace window
+ */
+function recordAuthRefreshReuseDetected(withinGrace) {
+  try {
+    authRefreshReuseDetectedTotal.inc({ within_grace: withinGrace ? 'true' : 'false' });
+  } catch {
+    // ignore metric errors
+  }
+}
+
 module.exports = {
   registry,
   buildInfoGauge,
   emailSendFailuresTotal,
   recordEmailSendFailure,
   cspViolationsTotal,
+  authRefreshReuseDetectedTotal,
+  recordAuthRefreshReuseDetected,
   schoolWalletWarningGauge,
   syncHorizonCallsTotal,
   syncHorizonCallsPerRun,

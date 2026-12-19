@@ -23,6 +23,12 @@ Content-Type: application/json
 The response contains the endpoint's signing `secret`, shown **once**. Send a
 test event before going live — see [Testing an endpoint](#testing-an-endpoint).
 
+Creating an endpoint, changing its `url` or `secret`, and rotating its secret
+all need a recent step-up (#2171). Send `X-Step-Up: <token>` from
+`POST /api/auth/step-up`, or `confirmPassword` (plus `mfaCode` when MFA is
+enabled) in the body. Without one the response is `401 STEP_UP_REQUIRED`. See
+[Step-up re-authentication](security.md#step-up-re-authentication-2171-2172).
+
 > **Deprecated:** `POST /api/schools/:slug/webhooks` (and
 > `PUT /api/schools/:schoolId/webhook-secret`) still work for one release but
 > respond with a `Deprecation` header. They now create/update the school's

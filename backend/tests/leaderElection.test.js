@@ -277,3 +277,111 @@ describe('lease renewal and demotion', () => {
   });
 });
 
+
+// ── getTenureSeconds() (#2180) ─────────────────────────────────────────────
+
+describe('getTenureSeconds()', () => {
+  it('is 0 when not leader', async () => {
+    mockAcquire.mockResolvedValue(null);
+    const le = loadLE();
+    await le.start();
+    expect(le.getTenureSeconds()).toBe(0);
+  });
+
+  it('increases while leader and resets to 0 on stop', async () => {
+    const le = loadLE();
+    await le.start();
+    await jest.advanceTimersByTimeAsync(5_000);
+    expect(le.getTenureSeconds()).toBeGreaterThanOrEqual(5);
+    await le.stop();
+    expect(le.getTenureSeconds()).toBe(0);
+  });
+});
+
+// ── App wiring with a fake lock store (#2180) ──────────────────────────────
+
+describe('app wiring with a fake lock store', () => {
+  /** In-memory lock store shared by several "replicas". */
+  function createFakeLockStore() {
+    let holder = null;
+    let fence = 0;
+    return {
+      acquire: jest.fn(async () => {
+        if (holder) return null;
+        fence += 1;
+        holder = `tok-${fence}`;
+        return { token: holder, fencingToken: fence };
+      }),
+      renew: jest.fn(async (key, token) => token === holder),
+      release: jest.fn(async (key, token) => {
+        if (token !== holder) return false;
+        holder = null;
+        return true;
+      }),
+      steal() { holder = 'someone-else'; },
+      free() { holder = null; },
+    };
+  }
+
+  it('exports a singleton exposing the API app.js uses', () => {
+    const le = loadLE();
+    expect(typeof le.register).toBe('function');
+    expect(typeof le.start).toBe('function');
+    expect(typeof le.stop).toBe('function');
+    expect(typeof le.isLeader).toBe('function');
+    expect(typeof le.getTenureSeconds).toBe('function');
+    expect(typeof le.LeaderElection).toBe('function');
+  });
+
+  it('starts schedulers on acquire and stops them on loss', async () => {
+    const { LeaderElection } = loadLE();
+    const store = createFakeLockStore();
+    const le = new LeaderElection({ lock: store, manageDurableJobs: false });
+    const startSchedulers = jest.fn();
+    const stopSchedulers = jest.fn();
+
+    le.register(startSchedulers, stopSchedulers);
+    await le.start();
+    expect(le.isLeader()).toBe(true);
+    expect(startSchedulers).toHaveBeenCalledTimes(1);
+    expect(stopSchedulers).not.toHaveBeenCalled();
+
+    store.steal();
+    await jest.advanceTimersByTimeAsync(15_001);
+    expect(le.isLeader()).toBe(false);
+    expect(stopSchedulers).toHaveBeenCalledTimes(1);
+
+    await le.stop();
+  });
+
+  it('only one of several replicas runs the leader-only schedulers', async () => {
+    const { LeaderElection } = loadLE();
+    const store = createFakeLockStore();
+    const replicas = [0, 1, 2].map(() => {
+      const le = new LeaderElection({ lock: store, manageDurableJobs: false });
+      const started = jest.fn();
+      le.register(started, null);
+      return { le, started };
+    });
+
+    for (const r of replicas) await r.le.start();
+    await jest.advanceTimersByTimeAsync(30_001);
+
+    expect(replicas.filter((r) => r.le.isLeader())).toHaveLength(1);
+    expect(replicas.reduce((n, r) => n + r.started.mock.calls.length, 0)).toBe(1);
+
+    for (const r of replicas) await r.le.stop();
+  });
+
+  it('supports registerScheduler({ start, stop })', async () => {
+    const { LeaderElection } = loadLE();
+    const store = createFakeLockStore();
+    const le = new LeaderElection({ lock: store, manageDurableJobs: false });
+    const scheduler = { start: jest.fn(), stop: jest.fn() };
+    le.registerScheduler(scheduler);
+    await le.start();
+    expect(scheduler.start).toHaveBeenCalledTimes(1);
+    await le.stop();
+    expect(scheduler.stop).toHaveBeenCalledTimes(1);
+  });
+});

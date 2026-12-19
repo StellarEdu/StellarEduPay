@@ -70,7 +70,12 @@ function getExpectedPlanTotal(student) {
   const candidates = [student.remainingBalance, student.feeAmount];
   for (const candidate of candidates) {
     if (candidate === undefined || candidate === null) continue;
-    const value = money.toDecimal(candidate);
+    let value;
+    try {
+      value = money.roundMoney(candidate);
+    } catch {
+      continue;
+    }
     if (value.isFinite()) return value;
   }
   return null;
@@ -115,8 +120,8 @@ async function createPaymentPlan(req, res, next) {
     }
 
     const totalAmount = installments.reduce(
-      (sum, inst) => sum.plus(money.toDecimal(inst.amount)),
-      money.toDecimal(0)
+      (sum, inst) => sum.plus(money.roundMoney(inst.amount)),
+      money.toMoney(0)
     );
 
     const expectedTotal = getExpectedPlanTotal(student);
@@ -138,7 +143,7 @@ async function createPaymentPlan(req, res, next) {
       studentId,
       totalAmount: totalAmount.toNumber(),
       installments: installments.map(inst => ({
-        amount: money.toDecimal(inst.amount).toNumber(),
+        amount: money.roundMoney(inst.amount).toNumber(),
         dueDate: new Date(inst.dueDate),
         paid: false,
         paidAmount: 0,

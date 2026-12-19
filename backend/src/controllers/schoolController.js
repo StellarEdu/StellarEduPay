@@ -1,7 +1,6 @@
 'use strict';
 
 const crypto = require('crypto');
-const bcrypt = require('bcryptjs');
 const StellarSdk = require('@stellar/stellar-sdk');
 const School = require('../models/schoolModel');
 const { logAudit } = require('../services/auditService');
@@ -10,7 +9,7 @@ const { assessWallet } = require('../services/walletHealthService');
 const { validateWebhookUrl } = require('../utils/validateWebhookUrl');
 const schoolCache = require('../services/schoolCacheInvalidator');
 const { buildWalletRotation } = require('../services/walletRotationService');
-const { isAdminTotpConfigured, verifyAdminTotp } = require('../services/adminTotpService');
+const { checkStepUp } = require('../middleware/stepUpMiddleware');
 const {
   parseOverlapSeconds,
   applySecretRotation,
@@ -21,151 +20,9 @@ const {
 } = require('../services/webhookEndpointService');
 const { isSupportedCurrency } = require('../services/currencyConversionService');
 
-// Issue #1773: constant-time string comparison that does not leak length.
-function safeEqual(a, b) {
-  const bufA = Buffer.from(String(a || ''));
-  const bufB = Buffer.from(String(b || ''));
-  const len = Math.max(bufA.length, bufB.length, 1);
-  const padA = Buffer.alloc(len);
-  const padB = Buffer.alloc(len);
-  bufA.copy(padA);
-  bufB.copy(padB);
-  return crypto.timingSafeEqual(padA, padB) && bufA.length === bufB.length;
-}
-
-// Issue #1773: shared step-up confirmation for sensitive actions (wallet
-// rotation, webhook-secret rotation). Replaces the old plaintext
-// ADMIN_PASSWORD comparison, which:
-//   - could never pass on hashed-credential (ADMIN_PASSWORD_HASH) deployments,
-//   - checked DB users against the wrong (shared env) credential,
-//   - acted as an unthrottled password oracle.
-// Now: bcrypt against ADMIN_PASSWORD_HASH for the env super-admin (legacy
-// safeEqual fallback to ADMIN_PASSWORD only when the hash is unset), bcrypt
-// against user.passwordHash for DB users, a required TOTP code when MFA is
-// enabled, failures counted toward the same lockout as login, and both
-// success and failure audited.
-async function verifyStepUp(req, { password, mfaCode } = {}) {
-  const auditContext = req.auditContext || {};
-  const performedBy = auditContext.performedBy || (req.user && (req.user.email || req.user.id)) || 'unknown';
-  const schoolId = req.params && req.params.schoolId;
-
-  const audit = async (result, details) => {
-    try {
-      await logAudit({
-        schoolId,
-        action: 'step_up_verification',
-        performedBy,
-        targetId: schoolId,
-        targetType: 'school',
-        details,
-        result,
-        ipAddress: auditContext.ipAddress,
-        userAgent: auditContext.userAgent,
-      });
-    } catch {
-      // Auditing must never mask the step-up outcome.
-    }
-  };
-
-  const fail = async (reason) => {
-    await audit('failure', { reason });
-    return { ok: false, reason };
-  };
-
-  const user = req.user || null;
-  const isDbUser = !!(user && user.passwordHash);
-
-  // --- Lockout check (same path as login) -------------------------------
-  const lockoutService = require('../services/lockoutService');
-  const lockoutKey = isDbUser
-    ? (user.email || user.id)
-    : (req.ip || (req.connection && req.connection.remoteAddress) || 'env-admin');
-
-  try {
-    const locked = await lockoutService.isLockedOut(lockoutKey);
-    if (locked) {
-      return fail('locked_out');
-    }
-  } catch {
-    // If the lockout store is unavailable, fail closed on the password check
-    // below rather than blocking all step-ups.
-  }
-
-  // --- Password verification -------------------------------------------
-  if (!password || typeof password !== 'string') {
-    return fail('missing_password');
-  }
-
-  let passwordOk = false;
-  if (isDbUser) {
-    passwordOk = await bcrypt.compare(password, user.passwordHash);
-  } else {
-    const hash = process.env.ADMIN_PASSWORD_HASH;
-    if (hash) {
-      passwordOk = await bcrypt.compare(password, hash);
-    } else if (process.env.ADMIN_PASSWORD) {
-      // Legacy fallback: plaintext env var, only when no hash is configured.
-      passwordOk = safeEqual(password, process.env.ADMIN_PASSWORD);
-    }
-  }
-
-  if (!passwordOk) {
-    try {
-      await lockoutService.recordLoginFailure(lockoutKey);
-    } catch {
-      // best-effort
-    }
-    return fail('invalid_password');
-  }
-
-  // --- MFA verification -------------------------------------------------
-  // The env super-admin's second factor is ADMIN_TOTP_SECRET (#1947). School
-  // documents no longer carry an MFA secret (#1946).
-  const mfaEnabled = isDbUser
-    ? !!user.mfaEnabled
-    : isAdminTotpConfigured();
-
-  if (mfaEnabled) {
-    if (!mfaCode || typeof mfaCode !== 'string') {
-      return fail('missing_mfa_code');
-    }
-    let mfaOk = false;
-    try {
-      if (isDbUser) {
-        const mfaService = require('../services/mfaService');
-        if (typeof mfaService.verifyToken === 'function') {
-          mfaOk = await mfaService.verifyToken(user.mfaSecret, mfaCode);
-        } else if (typeof mfaService.verifyTotp === 'function') {
-          mfaOk = await mfaService.verifyTotp(user.mfaSecret, mfaCode);
-        }
-      } else {
-        mfaOk = (await verifyAdminTotp(mfaCode)).ok;
-      }
-    } catch {
-      mfaOk = false;
-    }
-    if (!mfaOk) {
-      try {
-        await lockoutService.recordLoginFailure(lockoutKey);
-      } catch {
-        // best-effort
-      }
-      return fail('invalid_mfa_code');
-    }
-  }
-
-  // Success — reset the failure counter, same as a successful login.
-  try {
-    if (typeof lockoutService.resetLoginFailures === 'function') {
-      await lockoutService.resetLoginFailures(lockoutKey);
-    }
-  } catch {
-    // best-effort
-  }
-
-  await audit('success', { mfaUsed: mfaEnabled });
-  return { ok: true };
-}
+// Issues #1773, #2171, #2172: step-up confirmation (password + TOTP + lockout)
+// lives in one shared middleware. It accepts an X-Step-Up token from
+// POST /api/auth/step-up, or confirmPassword/mfaCode in the body.
 
 function isValidTimezone(tz) {
   try {
@@ -297,30 +154,32 @@ async function createSchool(req, res, next) {
   }
 }
 
-// Allow-list for the anonymous school endpoints (list and single-school).
-// Anything not listed here (emails, webhook config, fraud thresholds, MFA,
-// settings) stays private, including fields added to the schema in future.
+// Issue #2199: allow-list for the anonymous school endpoints (list and
+// single-school). Only what a school selector / pay page needs. Anything not
+// listed here (emails, webhook config, fraud thresholds, quotas, maintenance
+// flags, settings) stays private, including fields added to the schema later.
 const PUBLIC_SCHOOL_FIELDS = {
   schoolId: 1,
   name: 1,
   slug: 1,
-  stellarAddress: 1,
-  localCurrency: 1,
-  timezone: 1,
   logoUrl: 1,
   primaryColor: 1,
+  network: 1,
+  localCurrency: 1,
+  stellarAddress: 1,
+  // Opt-in: only present when the school has chosen to publish it.
   supportContact: 1,
-  classOptions: 1,
-  emailLocale: 1,
 };
 
 // Extended projection for super-admins only. Includes operational config that
 // must never reach anonymous callers (emails, fraud thresholds, webhook PII
-// config, wallet history).
+// config, quotas, maintenance flags, wallet history).
 const ADMIN_SCHOOL_FIELDS = {
   ...PUBLIC_SCHOOL_FIELDS,
+  timezone: 1,
+  classOptions: 1,
+  emailLocale: 1,
   previousStellarAddress: 1,
-  network: 1,
   isActive: 1,
   adminEmail: 1,
   address: 1,
@@ -335,12 +194,18 @@ const ADMIN_SCHOOL_FIELDS = {
   updatedAt: 1,
 };
 
-// Issue #1957: only super-admins may see the extended projection.
+// Issue #1957 / #2199: only super-admins may see the extended projection.
 function isSuperAdmin(req) {
   const admin = req && req.admin;
   if (!admin) return false;
   if (admin.role === 'admin' || admin.role === 'super_admin') return true;
   return Array.isArray(admin.roles) && admin.roles.includes('super_admin');
+}
+
+// Issue #2199: the admin projection is only ever used when optionalAdminAuth
+// has positively identified a super-admin on the request.
+function schoolProjectionFor(req) {
+  return isSuperAdmin(req) ? ADMIN_SCHOOL_FIELDS : PUBLIC_SCHOOL_FIELDS;
 }
 
 // GET /api/schools
@@ -357,9 +222,10 @@ async function getAllSchools(req, res, next) {
       const escaped = req.query.q.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       query.name = { $regex: escaped, $options: 'i' };
     }
-    // Issue #1957: anonymous callers get the allow-list only; the extended
-    // projection (emails, fraud thresholds, internal config) is super-admin only.
-    const projection = isSuperAdmin(req) ? ADMIN_SCHOOL_FIELDS : PUBLIC_SCHOOL_FIELDS;
+    // Issue #1957 / #2199: anonymous callers get the allow-list only; the
+    // extended projection (emails, fraud thresholds, internal config) is
+    // super-admin only.
+    const projection = schoolProjectionFor(req);
     const [schools, total] = await Promise.all([
       School.find(query, projection)
         .sort({ name: 1 })
@@ -380,10 +246,12 @@ async function getAllSchools(req, res, next) {
 // GET /api/schools/:schoolId
 async function getSchool(req, res, next) {
   try {
+    // Issue #2199: same projection split as the list endpoint — anonymous
+    // callers get the public allow-list, super-admins get the admin view.
     const school = await School.findOne({
       schoolId: req.params.schoolId,
       isActive: true,
-    }, PUBLIC_SCHOOL_FIELDS).lean();
+    }, schoolProjectionFor(req)).lean();
     if (!school) {
       const e = new Error('School not found');
       e.code = 'NOT_FOUND';
@@ -406,17 +274,8 @@ async function updateSchool(req, res, next) {
 
     // Issue #670 / #1773: Step-up authentication for stellarAddress changes
     if (updates.stellarAddress) {
-      const stepUp = await verifyStepUp(req, {
-        password: req.body.confirmPassword,
-        mfaCode: req.body.mfaCode,
-      });
-
-      if (!stepUp.ok) {
-        return res.status(403).json({
-          error: 'Password confirmation required for stellarAddress change',
-          code: 'STEP_UP_REQUIRED',
-        });
-      }
+      const stepUpDenied = await checkStepUp(req);
+      if (stepUpDenied) return res.status(stepUpDenied.status).json(stepUpDenied.body);
     }
 
     // Validate stellarAddress if being updated
@@ -568,7 +427,7 @@ async function updateSchool(req, res, next) {
 // useful during an incident review.
 async function rotateStellarAddress(req, res, next) {
   try {
-    const { stellarAddress, reason, confirmPassword, backfill } = req.body || {};
+    const { stellarAddress, reason, backfill } = req.body || {};
 
     if (!reason || typeof reason !== 'string' || !reason.trim()) {
       return res.status(400).json({
@@ -587,17 +446,8 @@ async function rotateStellarAddress(req, res, next) {
     // Step-up authentication — same pattern as updateSchool()'s stellarAddress
     // path: a valid admin session alone (requireAdminAuth) is not sufficient
     // to move where a school's fee payments are received.
-    const stepUp = await verifyStepUp(req, {
-      password: confirmPassword,
-      mfaCode: req.body && req.body.mfaCode,
-    });
-
-    if (!stepUp.ok) {
-      return res.status(403).json({
-        error: 'Password confirmation required for stellarAddress rotation',
-        code: 'STEP_UP_REQUIRED',
-      });
-    }
+    const stepUpDenied = await checkStepUp(req);
+    if (stepUpDenied) return res.status(stepUpDenied.status).json(stepUpDenied.body);
 
     const school = await School.findOne({ schoolId: req.params.schoolId, isActive: true });
     if (!school) {
@@ -696,16 +546,10 @@ async function rotateStellarAddress(req, res, next) {
 async function rotateWebhookSecret(req, res, next) {
   try {
     setWebhookDeprecationHeaders(res);
-    const { confirmPassword, mfaCode, overlapSeconds } = req.body || {};
+    const { overlapSeconds } = req.body || {};
 
-    const stepUp = await verifyStepUp(req, { password: confirmPassword, mfaCode });
-
-    if (!stepUp.ok) {
-      return res.status(403).json({
-        error: 'Password confirmation required for webhookSecret rotation',
-        code: 'STEP_UP_REQUIRED',
-      });
-    }
+    const stepUpDenied = await checkStepUp(req);
+    if (stepUpDenied) return res.status(stepUpDenied.status).json(stepUpDenied.body);
 
     const school = await School.findOne({ schoolId: req.params.schoolId, isActive: true });
     if (!school) {
@@ -1025,4 +869,4 @@ async function getWalletHealth(req, res, next) {
   }
 }
 
-module.exports = { createSchool, getAllSchools, getSchool, updateSchool, rotateStellarAddress, rotateWebhookSecret, deactivateSchool, deprecatedDeleteSchool, activateSchool, registerWebhook, getSchoolSettings, updateSchoolSettings, clearSchoolSetting, getWalletHealth };
+module.exports = { createSchool, getAllSchools, getSchool, updateSchool, rotateStellarAddress, rotateWebhookSecret, deactivateSchool, deprecatedDeleteSchool, activateSchool, registerWebhook, getSchoolSettings, updateSchoolSettings, clearSchoolSetting, getWalletHealth, PUBLIC_SCHOOL_FIELDS, ADMIN_SCHOOL_FIELDS };

@@ -436,6 +436,7 @@ async function _sendToUrl({
   url, event, filteredPayload, rawPayload, secret, deliveryId,
   endpointId = null, schoolId = null, attemptCount = 1,
   previousSecret = null, signatureVersions = null, sequence = null,
+  eventId = null, replayOf = null,
 }) {
   const correlationId = rawPayload?.correlationId || null;
 
@@ -461,6 +462,8 @@ async function _sendToUrl({
     timestamp: new Date(timestamp * 1000).toISOString(),
     data: filteredPayload,
     sequence,
+    ...(eventId ? { eventId } : {}),
+    ...(replayOf ? { replayOf } : {}),
   });
 
   // Serialize exactly once so the bytes we sign are the bytes we transmit.
@@ -713,10 +716,14 @@ async function fireWebhookToEndpoints(schoolId, event, rawPayload, allowedFields
  * @param {string|null} [signing.previousSecret]
  * @param {string[]|null} [signing.signatureVersions]
  *   When omitted and endpointId is given, both are loaded from the endpoint.
+ * @param {object} [options]
+ * @param {string|null} [options.eventId]   Original eventId to preserve in the envelope (replays)
+ * @param {string|null} [options.replayOf]  Delivery ID this delivery replays, if any
  * @returns {Promise<{success, statusCode?, error?, queued?, deliveryId}>}
  */
-async function fireWebhook(url, event, payload, secret = null, deliveryId = null, endpointId = null, schoolId = null, signing = null) {
+async function fireWebhook(url, event, payload, secret = null, deliveryId = null, endpointId = null, schoolId = null, signing = null, options = {}) {
   const correlationId = payload?.correlationId || null;
+  const { eventId = null, replayOf = null } = options || {};
 
   if (!url) return { success: false, error: 'No webhook URL configured', deliveryId: null };
 
@@ -748,11 +755,12 @@ async function fireWebhook(url, event, payload, secret = null, deliveryId = null
     signatureVersions: signingCtx.signatureVersions || null,
     deliveryId: id,
     endpointId, schoolId, attemptCount: 1,
+    eventId, replayOf,
   });
 
   if (!result.success) {
     try {
-      await queueWebhookRetry(url, event, payload, result.error, secret, id, endpointId, schoolId);
+      await queueWebhookRetry(url, event, payload, result.error, secret, id, endpointId, schoolId, null, { eventId, replayOf });
       return { ...result, queued: true };
     } catch (qErr) {
       logger.error('Failed to queue webhook retry', { url, event, error: qErr.message });
@@ -837,9 +845,10 @@ async function sendTestDelivery(endpoint) {
 }
 
 // ── Retry queue ───────────────────────────────────────────────────────────────
-async function queueWebhookRetry(url, event, payload, error, secret = null, deliveryId = null, endpointId = null, schoolId = null, sequence = null) {
+async function queueWebhookRetry(url, event, payload, error, secret = null, deliveryId = null, endpointId = null, schoolId = null, sequence = null, options = {}) {
   const nextRetryAt = new Date(Date.now() + getBackoffDelay(0));
   const id = deliveryId || uuidv4();
+  const { eventId = null, replayOf = null } = options || {};
 
   await WebhookRetry.create({
     url,
@@ -851,6 +860,8 @@ async function queueWebhookRetry(url, event, payload, error, secret = null, deli
     endpointId: endpointId || null,
     schoolId: schoolId || null,
     sequence: sequence ?? null,
+    eventId: eventId || null,
+    replayOf: replayOf || null,
     status: 'pending',
     attemptCount: 0,
     maxAttempts: WEBHOOK_MAX_ATTEMPTS,
@@ -965,6 +976,8 @@ async function retryWebhook(retry) {
     endpointId: retry.endpointId || null,
     schoolId: retry.schoolId || null,
     attemptCount: attemptNumber,
+    eventId: retry.eventId || null,
+    replayOf: retry.replayOf || null,
   });
 
   if (result.success) {
