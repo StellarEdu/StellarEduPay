@@ -20,9 +20,7 @@ const SRC = path.join(__dirname, '..', 'src');
 
 const KNOWN_UNRESOLVED = new Set([
   'services/sessionStore.js -> ./authController',
-  'services/paymentService.js -> ../config/stellar',
   'services/__tests__/transactionPollingService.test.js -> ../fiatSnapshotService',
-  'controllers/userController.js -> ../services/emailTemplateService',
 ]);
 
 function walk(dir) {

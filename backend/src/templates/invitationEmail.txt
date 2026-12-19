@@ -1,0 +1,10 @@
+You have been invited to join StellarEduPay{{#if roles}} with the role(s): {{roles}}{{/if}}.
+
+Set your password to activate your account:
+{{invitationLink}}
+
+This invitation expires in {{expiresInDays}} days.
+
+If you did not expect this invitation, you can ignore this email.
+
+StellarEduPay
