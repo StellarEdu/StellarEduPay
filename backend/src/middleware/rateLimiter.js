@@ -351,12 +351,30 @@ const anchorSchoolLimiter = rl(
   }
 );
 
+// #2200 — webhook delivery replay. Each replay re-sends a signed POST to an
+// integrator's endpoint, so a loop could flood the integrator. Bounded per
+// school (falling back to IP when school context is missing).
+const webhookReplayLimiter = rl(
+  60 * 1000,
+  parseInt(process.env.WEBHOOK_REPLAY_RATE_LIMIT || '10', 10),
+  {
+    error: 'Too many webhook replay requests. Please try again later.',
+    code: 'RATE_LIMIT_EXCEEDED',
+  },
+  {
+    name: 'rl:webhook-replay',
+    keyGenerator: (req) =>
+      req.schoolId ? `webhook-replay:${req.schoolId}` : `webhook-replay-ip:${req.ip}`,
+  }
+);
+
 module.exports = {
   rl,
   RL_MSG,
   payLinkLookupLimiter,
   anchorIpLimiter,
   anchorSchoolLimiter,
+  webhookReplayLimiter,
   globalLimiter,
   generalLimiter,
   strictLimiter,

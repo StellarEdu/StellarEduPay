@@ -16,6 +16,106 @@
  *   - redirectToLogin()  -> void      navigates to /login (only on refresh fail)
  *   - isAuthUrl(url)     -> boolean   true for auth endpoints (never refreshed)
  */
+const LOCK_NAME = "auth-refresh";
+const LAST_REFRESH_KEY = "auth:lastRefreshAt";
+const CHANNEL_NAME = "auth-refresh";
+const LEADER_TIMEOUT_MS = 5000;
+
+function getStorage() {
+  try {
+    return typeof localStorage !== "undefined" ? localStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+function readLastRefreshAt() {
+  const storage = getStorage();
+  if (!storage) return 0;
+  try {
+    const value = Number(storage.getItem(LAST_REFRESH_KEY));
+    return Number.isFinite(value) ? value : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function writeLastRefreshAt(timestamp) {
+  const storage = getStorage();
+  if (!storage) return;
+  try {
+    storage.setItem(LAST_REFRESH_KEY, String(timestamp));
+  } catch {
+    // Storage may be unavailable (private mode, quota); cross-tab coordination
+    // degrades gracefully to per-tab behaviour.
+  }
+}
+
+/**
+ * Run `task` while holding a cross-tab lock. Uses navigator.locks when
+ * available, otherwise falls back to a BroadcastChannel-based leader election.
+ */
+async function withCrossTabLock(task) {
+  if (typeof navigator !== "undefined" && navigator.locks?.request) {
+    return navigator.locks.request(LOCK_NAME, () => task());
+  }
+
+  if (typeof BroadcastChannel === "undefined") {
+    return task();
+  }
+
+  // Fallback: elect a leader over a BroadcastChannel. The first tab to claim
+  // leadership runs the task; others wait for the leader's completion signal
+  // (or time out and run the task themselves).
+  const channel = new BroadcastChannel(CHANNEL_NAME);
+  const tabId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
+  try {
+    return await new Promise((resolve, reject) => {
+      let settled = false;
+      let isLeader = false;
+      let timer = null;
+
+      const finish = (fn, value) => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        channel.close();
+        fn(value);
+      };
+
+      channel.onmessage = (event) => {
+        const msg = event.data || {};
+        if (msg.type === "leader-claim" && msg.tabId !== tabId && !isLeader) {
+          // Another tab is already leading; wait for it to finish.
+          if (timer) clearTimeout(timer);
+          timer = setTimeout(() => finish(resolve, undefined), LEADER_TIMEOUT_MS);
+        } else if (msg.type === "leader-done" && msg.tabId !== tabId && !isLeader) {
+          finish(resolve, undefined);
+        }
+      };
+
+      // Announce intent to lead; if nobody objects we proceed.
+      channel.postMessage({ type: "leader-claim", tabId });
+      timer = setTimeout(async () => {
+        if (settled) return;
+        isLeader = true;
+        try {
+          const result = await task();
+          channel.postMessage({ type: "leader-done", tabId });
+          finish(resolve, result);
+        } catch (err) {
+          channel.postMessage({ type: "leader-done", tabId });
+          finish(reject, err);
+        }
+      }, 50);
+    });
+  } catch (err) {
+    channel.close();
+    throw err;
+  }
+}
+
 export function createRefreshHandler({ refresh, retry, redirectToLogin, isAuthUrl }) {
   let isRefreshing = false;
   // Requests parked while a refresh is in flight. Each entry resolves when the
@@ -69,8 +169,17 @@ export function createRefreshHandler({ refresh, retry, redirectToLogin, isAuthUr
 
     // This request owns the refresh.
     isRefreshing = true;
+    const startedAt = Date.now();
     try {
-      await refresh();
+      await withCrossTabLock(async () => {
+        // Another tab may have refreshed while we waited for the lock. If so,
+        // skip the network call and reuse the fresh token.
+        if (readLastRefreshAt() > startedAt) {
+          return;
+        }
+        await refresh();
+        writeLastRefreshAt(Date.now());
+      });
       isRefreshing = false;
       settleWaiters(); // release everyone parked behind us
       return retry(original);

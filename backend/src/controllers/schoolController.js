@@ -154,30 +154,32 @@ async function createSchool(req, res, next) {
   }
 }
 
-// Allow-list for the anonymous school endpoints (list and single-school).
-// Anything not listed here (emails, webhook config, fraud thresholds, MFA,
-// settings) stays private, including fields added to the schema in future.
+// Issue #2199: allow-list for the anonymous school endpoints (list and
+// single-school). Only what a school selector / pay page needs. Anything not
+// listed here (emails, webhook config, fraud thresholds, quotas, maintenance
+// flags, settings) stays private, including fields added to the schema later.
 const PUBLIC_SCHOOL_FIELDS = {
   schoolId: 1,
   name: 1,
   slug: 1,
-  stellarAddress: 1,
-  localCurrency: 1,
-  timezone: 1,
   logoUrl: 1,
   primaryColor: 1,
+  network: 1,
+  localCurrency: 1,
+  stellarAddress: 1,
+  // Opt-in: only present when the school has chosen to publish it.
   supportContact: 1,
-  classOptions: 1,
-  emailLocale: 1,
 };
 
 // Extended projection for super-admins only. Includes operational config that
 // must never reach anonymous callers (emails, fraud thresholds, webhook PII
-// config, wallet history).
+// config, quotas, maintenance flags, wallet history).
 const ADMIN_SCHOOL_FIELDS = {
   ...PUBLIC_SCHOOL_FIELDS,
+  timezone: 1,
+  classOptions: 1,
+  emailLocale: 1,
   previousStellarAddress: 1,
-  network: 1,
   isActive: 1,
   adminEmail: 1,
   address: 1,
@@ -192,12 +194,18 @@ const ADMIN_SCHOOL_FIELDS = {
   updatedAt: 1,
 };
 
-// Issue #1957: only super-admins may see the extended projection.
+// Issue #1957 / #2199: only super-admins may see the extended projection.
 function isSuperAdmin(req) {
   const admin = req && req.admin;
   if (!admin) return false;
   if (admin.role === 'admin' || admin.role === 'super_admin') return true;
   return Array.isArray(admin.roles) && admin.roles.includes('super_admin');
+}
+
+// Issue #2199: the admin projection is only ever used when optionalAdminAuth
+// has positively identified a super-admin on the request.
+function schoolProjectionFor(req) {
+  return isSuperAdmin(req) ? ADMIN_SCHOOL_FIELDS : PUBLIC_SCHOOL_FIELDS;
 }
 
 // GET /api/schools
@@ -214,9 +222,10 @@ async function getAllSchools(req, res, next) {
       const escaped = req.query.q.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       query.name = { $regex: escaped, $options: 'i' };
     }
-    // Issue #1957: anonymous callers get the allow-list only; the extended
-    // projection (emails, fraud thresholds, internal config) is super-admin only.
-    const projection = isSuperAdmin(req) ? ADMIN_SCHOOL_FIELDS : PUBLIC_SCHOOL_FIELDS;
+    // Issue #1957 / #2199: anonymous callers get the allow-list only; the
+    // extended projection (emails, fraud thresholds, internal config) is
+    // super-admin only.
+    const projection = schoolProjectionFor(req);
     const [schools, total] = await Promise.all([
       School.find(query, projection)
         .sort({ name: 1 })
@@ -237,10 +246,12 @@ async function getAllSchools(req, res, next) {
 // GET /api/schools/:schoolId
 async function getSchool(req, res, next) {
   try {
+    // Issue #2199: same projection split as the list endpoint — anonymous
+    // callers get the public allow-list, super-admins get the admin view.
     const school = await School.findOne({
       schoolId: req.params.schoolId,
       isActive: true,
-    }, PUBLIC_SCHOOL_FIELDS).lean();
+    }, schoolProjectionFor(req)).lean();
     if (!school) {
       const e = new Error('School not found');
       e.code = 'NOT_FOUND';
@@ -858,4 +869,4 @@ async function getWalletHealth(req, res, next) {
   }
 }
 
-module.exports = { createSchool, getAllSchools, getSchool, updateSchool, rotateStellarAddress, rotateWebhookSecret, deactivateSchool, deprecatedDeleteSchool, activateSchool, registerWebhook, getSchoolSettings, updateSchoolSettings, clearSchoolSetting, getWalletHealth };
+module.exports = { createSchool, getAllSchools, getSchool, updateSchool, rotateStellarAddress, rotateWebhookSecret, deactivateSchool, deprecatedDeleteSchool, activateSchool, registerWebhook, getSchoolSettings, updateSchoolSettings, clearSchoolSetting, getWalletHealth, PUBLIC_SCHOOL_FIELDS, ADMIN_SCHOOL_FIELDS };
