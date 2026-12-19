@@ -1023,6 +1023,23 @@ async function recordIncomingTransaction(tx, school, { source = "unknown" } = {}
     }
   }
 
+  const assets = new Set(operations.map((o) => o.asset?.assetCode || o.asset?.code));
+  if (assets.size > 1) {
+    for (const o of operations) {
+      await recordUnmatchedPayment({
+        schoolId,
+        tx,
+        payOp: o.payOp,
+        memo,
+        memoType: valid.memoType ?? null,
+        asset: o.asset,
+        opIndex: o.opIndex,
+        reason: "MIXED_ASSET_TRANSACTION",
+      });
+    }
+    return { outcome: "unmatched", txHash: tx.hash, reason: "MIXED_ASSET_TRANSACTION" };
+  }
+
   // Total credited for this transaction: the sum of all creditable operations.
   const paymentAmount = parseFloat(
     operations.reduce((sum, o) => sum + o.amount, 0).toFixed(7),
