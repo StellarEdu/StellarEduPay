@@ -1,5 +1,6 @@
 import js from '@eslint/js';
 import globals from 'globals';
+import noMissingNamedRequire from './eslint-rules/no-missing-named-require.cjs';
 
 export default [
   js.configs.recommended,
@@ -13,6 +14,42 @@ export default [
     },
     rules: {
       'no-unused-vars': ['warn', { argsIgnorePattern: '^_', varsIgnorePattern: '^_' }],
+    },
+  },
+  {
+    // #2177 — `const { foo } = require('./bar')` where ./bar does not export
+    // foo silently yields undefined (and crashes Express when wired into a
+    // route). The allow list holds violations that already exist on main and
+    // are tracked in their own issues; delete an entry when fixing it. Do not
+    // add new entries.
+    files: ['src/**/*.js'],
+    plugins: { local: { rules: { 'no-missing-named-require': noMissingNamedRequire } } },
+    rules: {
+      'local/no-missing-named-require': [
+        'error',
+        {
+          allow: [
+            'src/controllers/anchorController.js:getCachedSep10Jwt',
+            'src/controllers/anchorController.js:query',
+            'src/controllers/paymentAdminController.js:getDeadLetterQueue',
+            'src/controllers/paymentAdminController.js:getRetryQueueStatus',
+            'src/controllers/paymentController.js:verifyPayLinkToken',
+            'src/metrics/index.js:connections',
+            'src/metrics/index.js:schools',
+            'src/middleware/parentAuth.js:PARENT_SESSION_COOKIE',
+            'src/queue/transactionQueue.js:transactionQueueProcessingDurationSeconds',
+            'src/queue/transactionQueue.js:transactionQueueFailedTotal',
+            'src/routes/schoolRoutes.js:optionalAdminAuth',
+            'src/services/__tests__/transactionPollingService.test.js:validatePaymentAmount',
+            'src/services/auditLogCleanupService.js:archiveAuditLogs',
+            'src/services/paymentIngestion.js:updateStudentBalance',
+            'src/services/reconciliationReportScheduler.js:generateAllReconciliationReports',
+            'src/services/transactionPollingService.js:extractCreditableOperations',
+            'src/services/transactionPollingService.js:resolveCreditedAmount',
+            'src/services/transactionPollingService.js:resolveFeeCurrency',
+          ],
+        },
+      ],
     },
   },
   {

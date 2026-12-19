@@ -52,6 +52,11 @@ jobs:
           fi
           echo "No truncated-file placeholders found"
 
+      # A bare `=======` left by a half-resolved merge broke the frontend build
+      # and the backend boot (#2178). Catch every file type, not just .js.
+      - name: Fail on merge conflict markers
+        run: node scripts/check-conflict-markers.js
+
       - name: Install backend dependencies
         working-directory: backend
         run: npm ci --ignore-scripts
