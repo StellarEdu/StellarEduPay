@@ -519,6 +519,36 @@ spec:
               it is renewed. Check Redis latency and event-loop lag on the
               replicas, and review LEADER_LOCK_TTL_MS against
               LEADER_RENEW_INTERVAL_MS.
+
+        # ── Warning: daily reconciliation report is overdue (#2182) ──────────
+        # The leader generates one reconciliation report per active school every
+        # RECONCILIATION_REPORT_INTERVAL_MS (24h by default). 26 hours leaves a
+        # 2-hour grace window for a slow run or a leader change.
+        - alert: ReconciliationReportOverdue
+          expr: time() - max(job_last_success_timestamp_seconds{job="reconciliation_report"}) > 26 * 3600
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Daily reconciliation report has not run for over 26 hours"
+            description: >
+              No replica has completed the reconciliation_report job in the last
+              26 hours, so finance has no automatic report comparing on-chain
+              inflows with ledger credits. Check the leader's logs for
+              "Reconciliation report scheduler error".
+
+        # Absent metric: the job has never succeeded since the leader started.
+        - alert: ReconciliationReportNeverRan
+          expr: absent(job_last_success_timestamp_seconds{job="reconciliation_report"})
+          for: 26h
+          labels:
+            severity: warning
+          annotations:
+            summary: "Reconciliation report job has never reported success"
+            description: >
+              job_last_success_timestamp_seconds{job="reconciliation_report"} has
+              been absent for 26 hours. The daily reconciliation report is not
+              being generated.
 ---
 apiVersion: monitoring.coreos.com/v1
 kind: PrometheusRule
