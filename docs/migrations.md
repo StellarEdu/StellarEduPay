@@ -21,8 +21,9 @@ folder.
 
 ## How migrations run
 
-The canonical entrypoint is the backend CLI used by Docker/Kubernetes and by the
-backend package script:
+The single canonical entrypoint is the backend CLI
+(`backend/scripts/migrate.js`), used by Docker/Kubernetes and by the backend
+package script:
 
 ```bash
 cd backend
@@ -30,12 +31,15 @@ npm run migrate
 npm run migrate:rollback
 ```
 
-The repo-root CLI delegates to the same backend script so this still works:
+You can also invoke the script directly from the repository root:
 
 ```bash
-node scripts/migrate.js
-node scripts/migrate.js rollback
+node backend/scripts/migrate.js
+node backend/scripts/migrate.js rollback
 ```
+
+There is no separate root-level migration CLI; any wrapper at
+`scripts/migrate.js` simply delegates to `backend/scripts/migrate.js`.
 
 `runMigrations()` claims each migration atomically using the unique index on
 `Migration.version` as a distributed lock. This makes it safe to run
@@ -82,8 +86,8 @@ Migrations run automatically in the supported deploy paths before the app starts
 | Topology | Mechanism |
 | --- | --- |
 | Kubernetes | `backend/scripts/migrate.js` runs in an initContainer before the app container becomes ready. |
-| Docker Compose | `docker-compose.yml` runs `npm run migrate && npm start` before the backend starts. |
-| Local development | Run `node scripts/migrate.js` or `cd backend && npm run migrate` after pulling migration changes. |
+| Docker Compose | `docker-compose.yml` runs `node scripts/migrate.js` (inside the backend image, i.e. `backend/scripts/migrate.js`) before the backend starts. |
+| Local development | Run `cd backend && npm run migrate` (or `node backend/scripts/migrate.js` from the repo root) after pulling migration changes. |
 
 ## Validation
 
@@ -95,7 +99,9 @@ node scripts/validate-migrations.js
 
 This script rejects any forbidden root-level `scripts/migrate-*.js` file and
 also checks the numbered migration layout for obvious numbering and dangling
-reference issues.
+reference issues. It also verifies that docs, CI and compose reference the
+single canonical entry point `backend/scripts/migrate.js` rather than a
+duplicate root-level CLI.
 
 ## Current migration policy
 

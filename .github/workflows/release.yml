@@ -12,6 +12,8 @@ name: Release
 on:
   push:
     branches: [main]
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
 
 permissions:
   contents: write
@@ -25,11 +27,18 @@ jobs:
       tag_name: ${{ steps.release.outputs.tag_name }}
       version: ${{ steps.release.outputs.version }}
     steps:
+      # #2227 — release-please must be able to open its release PR. The default
+      # GITHUB_TOKEN only works when the repository setting "Allow GitHub
+      # Actions to create and approve pull requests" is enabled; otherwise
+      # supply a fine-grained PAT or GitHub App installation token in the
+      # RELEASE_PLEASE_TOKEN secret (contents: write, pull-requests: write).
       - uses: googleapis/release-please-action@v4
         id: release
         with:
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
+=======
 
   images:
     needs: release-please
@@ -86,3 +95,35 @@ jobs:
             org.opencontainers.image.version=${{ needs.release-please.outputs.version }}
             org.opencontainers.image.revision=${{ steps.meta.outputs.sha }}
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+
+  # #2227 — every commit on main must be conventional so release-please can
+  # parse it. With squash-merge-only enabled, the PR title becomes the commit
+  # message, so linting the PR title guarantees conventional commits on main.
+  pr-title:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    steps:
+      - uses: amannn/action-semantic-pull-request@v5
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          types: |
+            feat
+            fix
+            docs
+            style
+            refactor
+            perf
+            test
+            build
+            ci
+            chore
+            revert
+          requireScope: false
+          subjectPattern: ^(?![A-Z]).+$
+          subjectPatternError: |
+            The subject "{subject}" found in the pull request title "{title}"
+            didn't match the configured pattern. Please ensure that the subject
+            doesn't start with an uppercase character.

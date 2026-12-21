@@ -8,8 +8,10 @@ metadata:
     policies.kyverno.io/subject: Pod
     policies.kyverno.io/description: >-
       Application images must be published by the protected main-branch
-      container workflow and carry a keyless Sigstore signature. Kyverno
-      resolves the tag to the signed digest before admission.
+      container workflow or the release workflow and carry a keyless Sigstore
+      signature. Version-tagged images (vX.Y.Z) are produced by the release
+      workflow; SHA-tagged images are produced by the container publish
+      workflow. Kyverno resolves the tag to the signed digest before admission.
 spec:
   background: false
   validationFailureAction: Enforce
@@ -34,5 +36,10 @@ spec:
                 - keyless:
                     issuer: https://token.actions.githubusercontent.com
                     subject: https://github.com/StellarEdu/StellarEduPay/.github/workflows/container-publish.yml@refs/heads/main
+                    rekor:
+                      url: https://rekor.sigstore.dev
+                - keyless:
+                    issuer: https://token.actions.githubusercontent.com
+                    subject: https://github.com/StellarEdu/StellarEduPay/.github/workflows/release.yml@refs/heads/main
                     rekor:
                       url: https://rekor.sigstore.dev

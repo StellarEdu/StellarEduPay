@@ -13,6 +13,8 @@
     "lint": "eslint src",
     "knip": "knip",
     "depcheck": "depcheck",
+    "migrate": "node scripts/migrate.js",
+    "migrate:rollback": "node scripts/migrate.js rollback",
     "create-wallet": "node ../scripts/create-school-wallet.js"
   },
   "dependencies": {

@@ -1,9 +1,10 @@
 # ── Stage 1: build ────────────────────────────────────────────
-# Node major version — keep in sync with the root .nvmrc.
-# Override at build time: docker build --build-arg NODE_VERSION=24 ...
-ARG NODE_VERSION=24
-# node:20-alpine pinned to this immutable manifest digest.
-FROM node@sha256:fb4cd12c85ee03686f6af5362a0b0d56d50c58a04632e6c0fb8363f609372293 AS builder
+# Node 24 (alpine) — keep in sync with the root .nvmrc and package.json
+# engines (>=24 <25). The tag documents the major version; the digest keeps
+# the image immutable. To change the Node version, update both the tag and
+# the digest here (and in the runner stage below) — Dependabot's docker
+# ecosystem updates the digest automatically.
+FROM node:24-alpine@sha256:fb4cd12c85ee03686f6af5362a0b0d56d50c58a04632e6c0fb8363f609372293 AS builder
 
 WORKDIR /app
 
@@ -38,10 +39,8 @@ COPY . .
 RUN npm run build
 
 # ── Stage 2: run ──────────────────────────────────────────────
-# Re-declare ARG so the runner stage resolves the same image as the builder.
-ARG NODE_VERSION=24
-# node:20-alpine pinned to the same immutable manifest digest as the builder.
-FROM node@sha256:fb4cd12c85ee03686f6af5362a0b0d56d50c58a04632e6c0fb8363f609372293 AS runner
+# Node 24 (alpine) pinned to the same immutable manifest digest as the builder.
+FROM node:24-alpine@sha256:fb4cd12c85ee03686f6af5362a0b0d56d50c58a04632e6c0fb8363f609372293 AS runner
 
 # Build metadata (#1634), supplied by .github/workflows/release.yml.
 ARG APP_VERSION=""
