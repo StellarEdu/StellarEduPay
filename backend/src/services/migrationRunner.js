@@ -5,6 +5,46 @@ const Migration = require('../models/migrationModel');
 const MIGRATIONS_DIR = path.join(__dirname, '../../migrations');
 
 /**
+ * Alias map for migrations that were renumbered to resolve duplicate numeric
+ * prefixes (#2224). Maps the current version string (basename of the file) to
+ * the legacy version string(s) under which the migration may already have been
+ * recorded in the `migrations` collection.
+ *
+ * When deciding whether a migration has already been applied, the runner
+ * checks the current version and every alias. If any of them is present the
+ * migration is treated as applied and is not run again. Newly applied
+ * migrations are always recorded under the current version.
+ */
+const VERSION_ALIASES = {
+  // 032 duplicates
+  '032_fix_payment_txhash_indexes': [],
+  '032_seed_academic_periods': [],
+  // 034 duplicates
+  '034_receipt_op_index': [],
+  // 035 duplicates
+  '035_backfill_monetary_stroops': [],
+  // 036 duplicates
+  '036_remove_versionless_migration_docs': [],
+  // 037 duplicates
+  '037_migrate_transaction_hash_to_txhash': [],
+  '037_remove_school_legacy_mfa_fields': [],
+  // 038 duplicates
+  '038_optimize_student_tenant_indexes': [],
+};
+
+/**
+ * Return every version string that should be considered "applied" for the
+ * given migration version: the version itself plus any legacy aliases.
+ *
+ * @param {string} version
+ * @returns {string[]}
+ */
+function versionsFor(version) {
+  const aliases = VERSION_ALIASES[version] || [];
+  return [version, ...aliases];
+}
+
+/**
  * The native driver Db handle of the application's connection. The caller
  * (scripts/migrate.js, app startup) must have awaited database.connect()
  * first; getConnection() throws a clear error otherwise (#2184).
@@ -113,6 +153,16 @@ async function runMigrations(_require = require, _db = null) {
   for (const file of files) {
     const migration = _require(path.join(MIGRATIONS_DIR, file));
 
+    // If this migration was already applied under a legacy (pre-renumbering)
+    // version string, skip it so it is not run a second time (#2224).
+    const aliases = versionsFor(migration.version).filter(v => v !== migration.version);
+    if (aliases.length > 0) {
+      const legacy = await Migration.findOne({ version: { $in: aliases } });
+      if (legacy) {
+        continue;
+      }
+    }
+
     // Atomically claim this migration. $setOnInsert only fires on insert,
     // so if the document already exists the operation is a no-op and returns
     // the existing document (new:false). A null result means we inserted it.
@@ -176,7 +226,7 @@ async function rollback(_require = require, _db = null) {
 
   const file = files.find(f => {
     const m = _require(path.join(MIGRATIONS_DIR, f));
-    return m.version === last.version;
+    return versionsFor(m.version).includes(last.version);
   });
 
   if (!file) {
@@ -231,9 +281,13 @@ async function checkSchemaVersion(_require = require, _db = null) {
   const applied = records.map(r => r.version).sort();
 
   const appliedSet = new Set(applied);
-  const pending = expected.filter(v => !appliedSet.has(v));
+  // A migration counts as applied if its current version or any legacy alias
+  // is present in the collection (#2224).
+  const pending = expected.filter(
+    v => !versionsFor(v).some(alias => appliedSet.has(alias))
+  );
 
   return { ok: pending.length === 0, expected, applied, pending };
 }
 
-module.exports = { runMigrations, rollback, checkSchemaVersion };
+module.exports = { runMigrations, rollback, checkSchemaVersion, VERSION_ALIASES };
