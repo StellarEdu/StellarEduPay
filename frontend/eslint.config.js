@@ -1,17 +1,16 @@
 import { dirname } from "path";
 import { fileURLToPath } from "url";
-import { FlatCompat } from "@eslint/eslintrc";
+import next from "eslint-config-next";
 import i18next from "eslint-plugin-i18next";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
-const compat = new FlatCompat({
-  baseDirectory: __dirname,
-});
-
 const eslintConfig = [
-  ...compat.extends("next/core-web-vitals"),
+  // Issue #2217: use the native flat config export from eslint-config-next
+  // (pinned to the 15.x line matching next@15) instead of routing it through
+  // FlatCompat, which crashed the legacy validator on circular structures.
+  ...next,
   // Issue #2025: user-facing JSX text in pages and components must go through
   // i18n. Brand names and symbols are allow-listed. Warn-level until the
   // existing hard-coded strings are migrated, then promote to "error".

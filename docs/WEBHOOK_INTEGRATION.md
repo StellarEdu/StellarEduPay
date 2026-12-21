@@ -552,6 +552,8 @@ on an existing index in place.
 npm run migrate
 ```
 
+To roll the migration back, run `npm run migrate:down`.
+
 Verify:
 
 ```js

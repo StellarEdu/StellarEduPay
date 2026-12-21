@@ -27,14 +27,22 @@ backend package script:
 ```bash
 cd backend
 npm run migrate
-npm run migrate:rollback
+npm run migrate:up
+npm run migrate:down
+npm run migrate:status
 ```
 
-The repo-root CLI delegates to the same backend script so this still works:
+`npm run migrate` is an alias for `npm run migrate:up`. The same scripts are
+also defined in the repo-root `package.json`, and the repo-root CLI delegates to
+the same backend script so this still works:
 
 ```bash
+npm run migrate
+npm run migrate:up
+npm run migrate:down
+npm run migrate:status
 node scripts/migrate.js
-node scripts/migrate.js rollback
+node scripts/migrate.js down
 ```
 
 `runMigrations()` claims each migration atomically using the unique index on
@@ -83,7 +91,7 @@ Migrations run automatically in the supported deploy paths before the app starts
 | --- | --- |
 | Kubernetes | `backend/scripts/migrate.js` runs in an initContainer before the app container becomes ready. |
 | Docker Compose | `docker-compose.yml` runs `npm run migrate && npm start` before the backend starts. |
-| Local development | Run `node scripts/migrate.js` or `cd backend && npm run migrate` after pulling migration changes. |
+| Local development | Run `npm run migrate` (or `npm run migrate:up`) from the repo root, or `cd backend && npm run migrate`, after pulling migration changes. Use `npm run migrate:status` to inspect applied migrations and `npm run migrate:down` to roll back the latest one. |
 
 ## Validation
 

@@ -168,5 +168,91 @@ function checkOrphanFiles() {
   console.log('✅ Near-miss file check passed! No stale duplicate files found in tests/.');
 }
 
+/**
+ * Docs-script check (issue #2219)
+ *
+ * Scans every *.md file in the repository for `npm run <script>` references
+ * and fails if the referenced script is not defined in the root, backend or
+ * frontend package.json. Docs that tell users to run a script that does not
+ * exist ("Missing script") erode trust in the rest of the documentation.
+ */
+
+const REPO_ROOT = path.join(__dirname, '..');
+
+const PACKAGE_JSON_PATHS = [
+  path.join(REPO_ROOT, 'package.json'),
+  path.join(REPO_ROOT, 'backend/package.json'),
+  path.join(REPO_ROOT, 'frontend/package.json'),
+];
+
+// Matches `npm run <name>`, `npm run-script <name>` and `npm run <name> -- ...`.
+const NPM_RUN_RE = /\bnpm\s+run(?:-script)?\s+([A-Za-z0-9:_\-./]+)/g;
+
+function collectDefinedScripts() {
+  const scripts = new Set();
+  for (const pkgPath of PACKAGE_JSON_PATHS) {
+    if (!fs.existsSync(pkgPath)) continue;
+    try {
+      const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+      for (const name of Object.keys(pkg.scripts || {})) {
+        scripts.add(name);
+      }
+    } catch (err) {
+      console.error(`❌ Could not parse ${path.relative(REPO_ROOT, pkgPath)}: ${err.message}`);
+      process.exit(1);
+    }
+  }
+  return scripts;
+}
+
+function walkMarkdownFiles(dir, out = []) {
+  if (!fs.existsSync(dir)) return out;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (IGNORED_DIRS.has(entry.name)) continue;
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      walkMarkdownFiles(full, out);
+    } else if (entry.isFile() && entry.name.toLowerCase().endsWith('.md')) {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
+function checkDocsScripts() {
+  const defined = collectDefinedScripts();
+  const issues = [];
+
+  for (const mdPath of walkMarkdownFiles(REPO_ROOT)) {
+    const rel = path.relative(REPO_ROOT, mdPath);
+    const content = fs.readFileSync(mdPath, 'utf8');
+    const lines = content.split(/\r?\n/);
+
+    lines.forEach((line, idx) => {
+      NPM_RUN_RE.lastIndex = 0;
+      let match;
+      while ((match = NPM_RUN_RE.exec(line)) !== null) {
+        const scriptName = match[1];
+        if (!defined.has(scriptName)) {
+          issues.push(
+            `❌ ${rel}:${idx + 1} references 'npm run ${scriptName}', which is not defined in any package.json`
+          );
+        }
+      }
+    });
+  }
+
+  if (issues.length > 0) {
+    console.error('\n❌ Docs script check failed!\n');
+    issues.forEach(issue => console.error(issue));
+    console.error('\nEither add the missing script(s) to package.json (root, backend or frontend)');
+    console.error('or fix the documentation to reference an existing script.');
+    process.exit(1);
+  }
+
+  console.log('✅ Docs script check passed! All `npm run` references in *.md exist.');
+}
+
 checkOrphanDirs();
 checkOrphanFiles();
+checkDocsScripts();
