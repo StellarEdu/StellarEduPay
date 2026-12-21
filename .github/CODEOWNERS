@@ -1,25 +1,31 @@
-# CODEOWNERS for handshake-org/hsd
+# CODEOWNERS for StellarEdu/StellarEduPay
 #
 # Owners are requested for review on PRs touching the paths below.
 # See https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners
+#
+# All owners below are StellarEdu members. The previous template referenced
+# the unrelated handshake-org organisation, whose teams cannot review here.
 
 # Default review owner for all repository changes.
-* @Mystery-CLI @handshake-org/maintainers
+* @Fidelis900 @Mystery-CLI
 
 # Require maintainers familiar with the affected security boundary.
-/.github/ @Mystery-CLI @handshake-org/maintainers
-/.github/workflows/ @handshake-org/maintainers
-/deploy/ @Mystery-CLI @handshake-org/maintainers
-/backend/src/middleware/ @Mystery-CLI
-/backend/src/services/ @Mystery-CLI @handshake-org/maintainers
+/.github/                   @Fidelis900 @Mystery-CLI
+/.github/workflows/         @Fidelis900 @Mystery-CLI
+/deploy/                    @Fidelis900 @Mystery-CLI
+/k8s/                       @Fidelis900 @Mystery-CLI
+/backend/src/middleware/    @Fidelis900 @Mystery-CLI
+/backend/src/services/      @Fidelis900 @Mystery-CLI
 
 # Backend / payments
-/backend/                           @handshake-org/maintainers
-/backend/src/routes/paymentRoutes.js @handshake-org/maintainers
+/backend/                           @Fidelis900 @Mystery-CLI
+/backend/src/routes/paymentRoutes.js @Fidelis900 @Mystery-CLI
 
 # Frontend
-/frontend/                          @handshake-org/maintainers
+/frontend/                          @Fidelis900 @Mystery-CLI
 
 # Deploy / infrastructure
-/Dockerfile                         @handshake-org/maintainers
-/docker-compose.yml                 @handshake-org/maintainers
+/backend/Dockerfile                 @Fidelis900 @Mystery-CLI
+/frontend/Dockerfile                @Fidelis900 @Mystery-CLI
+/deploy/backup/Dockerfile           @Fidelis900 @Mystery-CLI
+/docker-compose.yml                 @Fidelis900 @Mystery-CLI
