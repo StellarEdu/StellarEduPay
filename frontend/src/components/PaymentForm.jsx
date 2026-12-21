@@ -494,9 +494,9 @@ export default function PaymentForm({ initialStudentId = "", publicMode = false 
               <div style={{ marginTop: "1.25rem", marginBottom: "0.875rem" }}>
                 <span className="pf-section-label">{t("paymentForm.walletAddress")}</span>
                 <div className="pf-code-row">
-                  <span className="pf-code"><GroupedValue value={instructions.walletAddress} /></span>
+                  <span className="pf-code"><GroupedValue value={instructions.destination || instructions.muxedAddress || instructions.walletAddress} /></span>
                   <CopyButton
-                    text={instructions.walletAddress}
+                    text={instructions.destination || instructions.muxedAddress || instructions.walletAddress}
                     copyKey="wallet"
                     copied={copied}
                     onCopy={copy}
@@ -535,7 +535,7 @@ export default function PaymentForm({ initialStudentId = "", publicMode = false 
               </div>
 
               {/* QR Code */}
-              {instructions.walletAddress && instructions.memo && (() => {
+              {(instructions.destination || instructions.walletAddress) && (instructions.memo || instructions.muxedAddress) && (() => {
                 const nonNative = instructions.acceptedAssets?.find(
                   a => a.code !== "XLM" && a.type !== "native"
                 );
@@ -544,7 +544,7 @@ export default function PaymentForm({ initialStudentId = "", publicMode = false 
                 // that has no numeric equivalent.
                 const activeMemoType = memoTypes.includes(memoType) ? memoType : "MEMO_TEXT";
                 const paymentUri = generateStellarPaymentUri({
-                  destination: instructions.walletAddress,
+                  destination: instructions.destination || instructions.muxedAddress || instructions.walletAddress,
                   amount: instructions.amountDue ?? instructions.feeAmount ?? student.feeAmount ?? 0,
                   memo: instructions.memo,
                   memoType: activeMemoType,

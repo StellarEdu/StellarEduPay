@@ -3,6 +3,7 @@
 process.env.MONGO_URI = 'mongodb://localhost:27017/test';
 process.env.SCHOOL_WALLET_ADDRESS = 'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5';
 process.env.JWT_SECRET = 'test-jwt-secret-1234567890abcdef';
+process.env.RECEIPT_SIGNATURE_SECRET = 'test-receipt-secret-1234567890abcdef';
 
 const request = require('supertest');
 
@@ -243,10 +244,7 @@ describe('Multi-Asset Support (#675)', () => {
     });
   });
 
-  // TODO(#675): per-school acceptedAssets is not yet implemented — the school
-  // schema has no acceptedAssets field and createSchool/updateSchool ignore it.
-  // Skipped until the feature lands (schema field + create/update validation).
-  describe.skip('POST /api/schools', () => {
+  describe('POST /api/schools', () => {
     it('should accept acceptedAssets array on school creation', async () => {
       const res = await request(app)
         .post('/api/schools')
@@ -294,8 +292,7 @@ describe('Multi-Asset Support (#675)', () => {
     });
   });
 
-  // TODO(#675): per-school acceptedAssets update is not yet implemented.
-  describe.skip('PATCH /api/schools/:slug', () => {
+  describe('PATCH /api/schools/:slug', () => {
     it('should accept acceptedAssets array on school update', async () => {
       const res = await request(app)
         .patch('/api/schools/test-school')

@@ -406,42 +406,58 @@ balance; the remaining shortfall is reflected in the student's
 
 ---
 
-## Confirmation Threshold & Finality State Machine
+## Deterministic Finality (SCP)
 
-Stellar finalises transactions in 3–5 seconds, but StellarEduPay adds an extra safety margin by requiring a minimum number of ledgers to have closed after the transaction's ledger before treating a payment as final. This is implemented as an explicit, documented state machine in `backend/src/services/paymentConfirmationStateMachine.js` (issue #747).
+Stellar uses the Stellar Consensus Protocol (SCP). Once a successful
+transaction is included in a closed ledger it is final and cannot be reverted.
+StellarEduPay therefore does **not** wait for extra ledger depth before
+crediting a payment (issue #1803).
+
+A successful closed-ledger payment is recorded as `SUCCESS`, credited to the
+student balance, receipted and reported in the same processing step that
+detects it. The old `CONFIRMATION_THRESHOLD` / `FINALIZATION_THRESHOLD`
+settings were removed.
 
 ### States
 
-Every payment carries a fine-grained `confirmationState`, in addition to the legacy 3-value `confirmationStatus` field that existing consumers (admin queries, balance updates, receipt emails) still read:
+Every payment still carries a `confirmationState`, plus the legacy 3-value
+`confirmationStatus` field that existing consumers read:
 
-| `confirmationState` | Meaning | Ledger depth (latest − tx ledger) |
-|---|---|---|
-| `detected` | Tx observed on Horizon, 0 ledgers closed since | `depth == 0` |
-| `pending` | Awaiting enough depth to be considered safe against a Horizon failover/replay | `0 < depth < CONFIRMATION_THRESHOLD` |
-| `confirmed` | Safe to treat as real for balance/UI purposes | `depth >= CONFIRMATION_THRESHOLD` |
-| `finalized` | Practically irreversible — no manual correction should ever be needed | `depth >= FINALIZATION_THRESHOLD` |
-| `failed` | Flagged suspicious (memo collision / abnormal pattern) or otherwise invalid — terminal | n/a |
+| `confirmationState` | Meaning |
+|---|---|
+| `detected` | Tx observed but its closed-ledger sequence is not known yet (transient) |
+| `confirmed` | Tx is in a successful, closed ledger — final and safe to credit |
+| `failed` | Flagged suspicious (memo collision / abnormal pattern) or otherwise invalid — terminal |
 
-```env
-CONFIRMATION_THRESHOLD=2    # default — wait for 2 ledgers after the tx ledger
-FINALIZATION_THRESHOLD=10   # default — 5x CONFIRMATION_THRESHOLD when unset; must be >= it
-```
+`pending` and `finalized` remain in the enum only so legacy persisted rows keep
+validating; new computations never target them.
 
-`deriveLegacyConfirmationStatus` maps the fine-grained state onto the legacy field: `detected`/`pending` → `pending_confirmation`, `confirmed`/`finalized` → `confirmed`, `failed` → `failed`.
+`deriveLegacyConfirmationStatus` maps the fine-grained state onto the legacy
+field: `detected`/`pending` → `pending_confirmation`, `confirmed`/`finalized` →
+`confirmed`, `failed` → `failed`.
 
-### Idempotent, re-runnable transitions
+### Idempotent transitions
 
-`computeTargetState({ txLedger, latestLedgerSequence, isSuspicious, confirmationThreshold, finalizationThreshold })` is a pure function: the same inputs always yield the same target state. `resolveNextState(currentState, targetState)` then applies the target against the payment's current state under three rules:
+`computeTargetState({ txLedger, isSuspicious })` is a pure function: a known
+`txLedger` yields `confirmed` immediately, and `isSuspicious` short-circuits to
+`failed`. `resolveNextState(currentState, targetState)` keeps transitions
+monotonic and idempotent:
 
 1. **Terminal states never move** — `finalized` and `failed` have no outgoing transitions.
-2. **A target that doesn't outrank the current state is a no-op** — re-polling the same (or an overlapping/stale) ledger range never regresses or incorrectly re-advances a payment.
-3. **Forward jumps may skip intermediate states** — a payment can be first observed already past `CONFIRMATION_THRESHOLD` and go straight from `detected` to `confirmed`.
+2. **A target that doesn't outrank the current state is a no-op** — re-polling never regresses a payment.
+3. **`failed` is reachable from any non-terminal state.**
 
-`stellarService.determineConfirmationState(txLedger, currentState, isSuspicious)` ties this together: it fetches the latest Horizon ledger sequence, computes the target state, and resolves it against the payment's current state, returning `{ state, changed, confirmationStatus, latestLedgerSequence }`. `changed` is `false` whenever a re-poll doesn't move the payment forward.
+`stellarService.determineConfirmationState(txLedger, currentState, isSuspicious)`
+resolves the target without a Horizon ledger call and returns
+`{ state, changed, confirmationStatus, latestLedgerSequence }`.
 
-Payments that have not yet reached `confirmed` are swept by `finalizeConfirmedPayments(schoolId)`, run periodically, which advances each non-terminal payment (`detected`/`pending` → `confirmed` → `finalized`) using the same idempotent machinery — safe to call repeatedly or concurrently for the same school.
+`finalizeConfirmedPayments(schoolId)` is kept as a documented no-op returning
+`{ processed: 0, noop: true, reason: "deterministic_finality" }` for backward
+compatibility with existing callers and schedulers.
 
-Unit tests for the state machine (including re-poll idempotency) live in `backend/tests/paymentConfirmationStateMachine.test.js` and `backend/tests/confirmationStateRepollAndCrossSchoolCollision.test.js`.
+Unit tests live in `backend/tests/paymentConfirmationStateMachine.test.js`,
+`backend/tests/confirmationStateRepollAndCrossSchoolCollision.test.js` and
+`tests/issue-1803-stellar-deterministic-finality.test.js`.
 
 ---
 

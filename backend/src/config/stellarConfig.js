@@ -118,9 +118,6 @@ function resolveAsset(assetCode) {
   return new StellarSdk.Asset(cfg.code, cfg.issuer);
 }
 
-const CONFIRMATION_THRESHOLD = config.CONFIRMATION_THRESHOLD;
-const FINALIZATION_THRESHOLD = config.FINALIZATION_THRESHOLD;
-
 /**
  * Classify a Horizon `submitTransaction` error as either a definitive failure
  * or an ambiguous outcome (#1562).
@@ -179,8 +176,6 @@ module.exports = {
   SCHOOL_WALLET,
   StellarSdk,
   ACCEPTED_ASSETS,
-  CONFIRMATION_THRESHOLD,
-  FINALIZATION_THRESHOLD,
   isAcceptedAsset,
   resolveAsset,
   classifySubmitError,

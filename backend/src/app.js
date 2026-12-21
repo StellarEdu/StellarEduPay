@@ -66,6 +66,7 @@ const userRoutes = require('./routes/userRoutes');
 const academicPeriodRoutes = require('./routes/academicPeriodRoutes');
 const anchorRoutes = require('./routes/anchorRoutes');
 const parentPortalRoutes = require('./routes/parentPortalRoutes');
+const claimableBalanceRoutes = require('./routes/claimableBalanceRoutes');
 const publicConfigRoutes = require('./routes/publicConfigRoutes');
 const retryQueueRoutes = require('./routes/retryQueueRoutes');
 
@@ -316,6 +317,7 @@ app.use('/api', userRoutes);
 app.use('/api/academic-periods', academicPeriodRoutes);
 app.use('/api/anchor', anchorRoutes);
 app.use('/api/parent', parentPortalRoutes);
+app.use('/api/claimable-balances', claimableBalanceRoutes);
 // #1583 / #1593 / #1592: these routers document themselves as mounted here
 // but the mounts were lost in a merge; restored as part of #1632 so every
 // route in docs/openapi.json is actually reachable.

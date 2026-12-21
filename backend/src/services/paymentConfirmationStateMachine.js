@@ -1,38 +1,31 @@
 "use strict";
 
 /**
- * Payment confirmation finality policy (issue #747).
+ * Payment confirmation finality policy (issues #747, #1803).
  *
- * On-chain payments move through five explicit, ranked states. The state
- * machine is pure (no I/O, no DB/Horizon access) so it can be unit tested in
- * isolation; callers are responsible for fetching the latest ledger sequence
- * and persisting the result.
+ * Stellar uses the Stellar Consensus Protocol (SCP): once a successful
+ * transaction is included in a closed ledger it is final and cannot be
+ * reverted. The old detected → pending → confirmed → finalized ledger-count
+ * thresholds added latency without adding safety, so #1803 removed them.
  *
- *   detected  → tx observed on Horizon; ledger known but 0 ledgers have
- *               closed since (depth 0). Earliest possible state.
- *   pending   → 1..(CONFIRMATION_THRESHOLD-1) ledgers have closed since the
- *               tx's ledger. Awaiting enough depth to be considered safe
- *               against a typical Horizon failover/replay.
- *   confirmed → depth >= CONFIRMATION_THRESHOLD ledgers. Safe to treat the
- *               payment as real for balance/UI purposes.
- *   finalized → depth >= FINALIZATION_THRESHOLD ledgers (> CONFIRMATION_
- *               THRESHOLD). Practically irreversible; no further manual
- *               correction should ever be needed.
+ * The state names are kept for backward compatibility with existing documents
+ * and queries, but new successful payments move straight from detected to
+ * confirmed in one processing step:
+ *
+ *   detected  → tx observed but its ledger is not known yet (transient).
+ *   confirmed → tx is in a successful, closed ledger. Final and safe to
+ *               credit, receipt and report immediately.
  *   failed    → flagged suspicious (memo collision / abnormal pattern) or
  *               otherwise invalid. Terminal.
+ *
+ * `pending` and `finalized` remain in the enum only so legacy persisted rows
+ * keep validating; new computations never target them.
  *
  * Transitions are monotonic and idempotent by construction:
  *   - finalized and failed are terminal — no outgoing transitions.
  *   - re-computing a target state that ranks at or below the current state
- *     is a no-op (re-polling the same or an overlapping ledger range never
- *     regresses or incorrectly re-advances a payment).
- *   - forward jumps that skip intermediate states are allowed (e.g. a
- *     payment can be first observed already past CONFIRMATION_THRESHOLD and
- *     go straight from detected to confirmed).
+ *     is a no-op.
  *   - failed is reachable from any non-terminal state.
- *
- * See the state diagram in docs/architecture.md (Payment Confirmation State
- * Machine section) for a visual reference of the transitions below.
  */
 
 const CONFIRMATION_STATES = Object.freeze({
@@ -94,38 +87,26 @@ const CONFIRMATION_STATE_TRANSITIONS = Object.freeze({
 });
 
 /**
- * Compute the state a payment *should* be in given fresh ledger info, with
- * no knowledge of where it currently is. Pure function of its inputs — the
- * same (txLedger, latestLedgerSequence, isSuspicious) always yields the same
- * target, which is what makes re-polling idempotent.
+ * Compute the state a payment *should* be in with no knowledge of where it
+ * currently is. Pure function of its inputs.
+ *
+ * Stellar finality is deterministic (SCP): a successful transaction included
+ * in a closed ledger (a known `txLedger`) is final immediately. No extra
+ * ledger depth is required. The `latestLedgerSequence` and old threshold
+ * arguments are accepted for backward compatibility but ignored.
  *
  * @param {object} params
  * @param {number|null} params.txLedger - ledger sequence the tx was included in
- * @param {number|null} params.latestLedgerSequence - latest known Horizon ledger sequence
  * @param {boolean} [params.isSuspicious] - fraud/anomaly signal short-circuits to FAILED
- * @param {number} params.confirmationThreshold - ledgers required for CONFIRMED
- * @param {number} params.finalizationThreshold - ledgers required for FINALIZED
  * @returns {string} one of CONFIRMATION_STATES
  */
 function computeTargetState({
   txLedger,
-  latestLedgerSequence,
   isSuspicious = false,
-  confirmationThreshold,
-  finalizationThreshold,
 }) {
   if (isSuspicious) return CONFIRMATION_STATES.FAILED;
-
-  if (!txLedger || !latestLedgerSequence) {
-    return CONFIRMATION_STATES.DETECTED;
-  }
-
-  const depth = latestLedgerSequence - txLedger;
-
-  if (depth >= finalizationThreshold) return CONFIRMATION_STATES.FINALIZED;
-  if (depth >= confirmationThreshold) return CONFIRMATION_STATES.CONFIRMED;
-  if (depth >= 1) return CONFIRMATION_STATES.PENDING;
-  return CONFIRMATION_STATES.DETECTED;
+  if (!txLedger) return CONFIRMATION_STATES.DETECTED;
+  return CONFIRMATION_STATES.CONFIRMED;
 }
 
 /**

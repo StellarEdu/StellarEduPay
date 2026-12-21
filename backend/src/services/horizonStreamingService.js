@@ -269,6 +269,18 @@ class SchoolStream {
         }
       }
 
+      // #1806 — claimable balances are separate from payment operations.
+      try {
+        const claimableBalanceService = require('./claimableBalanceService');
+        await claimableBalanceService.handleTransaction(tx, schoolForProcess, { source: 'stream' });
+      } catch (cbErr) {
+        logger.warn('Stream: claimable balance handling failed', {
+          schoolId: this.schoolId,
+          txHash: tx.hash,
+          error: cbErr.message,
+        });
+      }
+
       const result = await recordTransaction(tx, schoolForProcess, { source: 'stream' });
 
       if (result && result.processed) {

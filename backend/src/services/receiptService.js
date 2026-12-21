@@ -67,6 +67,17 @@ function buildCanonicalPayload(receipt) {
     txHash: String(receipt.txHash),
   };
 
+  // #1804 — include the locked rate when the payment carries one. The fields
+  // are only added when present so existing receipts keep the same signature.
+  if (receipt.feeCurrency) payload.feeCurrency = String(receipt.feeCurrency);
+  if (receipt.creditedAmount !== null && receipt.creditedAmount !== undefined) {
+    payload.creditedAmount = toStroopsString(receipt.creditedAmount);
+  }
+  if (receipt.exchangeRate !== null && receipt.exchangeRate !== undefined) {
+    payload.exchangeRate = String(receipt.exchangeRate);
+  }
+  if (receipt.rateLocked === true) payload.rateLocked = true;
+
   // Sort keys deterministically.
   const sorted = {};
   for (const key of Object.keys(payload).sort()) {
@@ -129,6 +140,13 @@ async function createReceipt(payment) {
     amount: payment.amount,
     assetCode: payment.assetCode || 'XLM',
     feeAmount: payment.feeAmount || null,
+    feeCurrency: payment.feeCurrency || null,
+    creditedAmount: payment.creditedAmount ?? null,
+    creditedFiatAmount: payment.creditedFiatAmount ?? null,
+    exchangeRate: payment.exchangeRate ?? null,
+    rateSource: payment.rateSource || null,
+    rateLocked: payment.rateLocked === true,
+    quoteExpiresAt: payment.quoteExpiresAt || null,
     feeValidationStatus: payment.feeValidationStatus || 'unknown',
     memo: payment.memo || null,
     confirmedAt,

@@ -19,6 +19,15 @@ const feeStructureSchema = new mongoose.Schema(
       default: null,
       trim: true,
       uppercase: true,
+      // Issue #1804 — accepted values are the supported crypto assets or an
+      // ISO-4217 fiat code (3 uppercase letters). Null inherits school.feeCurrency.
+      validate: {
+        validator(v) {
+          if (v === null || v === undefined || v === '') return true;
+          return v === 'XLM' || v === 'USDC' || /^[A-Z]{3}$/.test(v);
+        },
+        message: (props) => `'${props.value}' is not a supported fee currency (use XLM, USDC or an ISO-4217 code)`,
+      },
     },
     description:  { type: String, default: '' },
     academicYear: { type: String, default: () => new Date().getUTCFullYear().toString() },
