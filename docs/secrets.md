@@ -19,6 +19,7 @@ crash dumps.
 | `METRICS_BEARER_TOKEN` | |
 | `SMTP_PASS`, `SENDGRID_API_KEY`, `TWILIO_AUTH_TOKEN` | |
 | `ANCHOR_PLATFORM_KEYPAIR` | Stellar secret key |
+| `SIGNER_MASTER_KEY` | 64 hex characters; master key for encrypted school signing keys |
 | `REDIS_PASSWORD` | Required when `NODE_ENV=production`; must match the Redis `requirepass` |
 | `MONGO_URI` | Connection string including credentials (use the least-privilege app user) |
 | `MONGO_KEYFILE` | Replica-set keyFile contents; mounted at mode `0400` and passed as `--keyFile` |
@@ -26,6 +27,16 @@ crash dumps.
 | `MONGO_BACKUP_PASSWORD` | Password for the backup user (`backup` role) |
 
 The full list lives in `backend/src/config/secrets.js` (`SECRET_ENV_KEYS`).
+
+## Generated school wallet secrets
+
+`scripts/create-school-wallet.js` never prints the new `S...` secret. It
+encrypts the key with `SIGNER_MASTER_KEY` through
+`backend/src/utils/signerKeyManager.js` and writes
+`{ publicKey, encryptedSecret }` to `./school-wallet-secret.json` (or `--out
+<file>`) with mode `0600`. Store that file as a secret and never commit it.
+`--print-secret` is an explicit, interactive opt-in and is refused in CI or
+when stdout is not a TTY.
 
 ## Using a file
 

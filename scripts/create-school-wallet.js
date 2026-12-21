@@ -8,20 +8,29 @@
  * On Mainnet, Friendbot is skipped and funding guidance is printed instead.
  * 
  * Usage:
- *   node scripts/create-school-wallet.js [--network testnet|mainnet]
+ *   node scripts/create-school-wallet.js [--network testnet|mainnet] [--out <file>] [--print-secret]
  *   Or set STELLAR_NETWORK=mainnet
+ *
+ * The new secret key is never printed by default. It is encrypted with
+ * SIGNER_MASTER_KEY and written to --out (default ./school-wallet-secret.json)
+ * with mode 0600. --print-secret needs an interactive terminal and is refused
+ * in CI. For mainnet funds, prefer a hardware/custody wallet and register only
+ * the public key with PUT /api/schools/:id/stellar-address.
  */
 
 const path = require('path');
+const fs = require('fs');
 const https = require('https');
 
 // Ensure we can find the Stellar SDK from the backend directory
 const backendNodeModules = path.join(__dirname, '..', 'backend', 'node_modules');
 module.paths.push(backendNodeModules);
 
-// Parse network option from CLI args or environment variable
+// Parse network and secret-output options from CLI args or environment
 const args = process.argv.slice(2);
 let networkArg;
+let outFile = process.env.SCHOOL_WALLET_SECRET_FILE || path.join(process.cwd(), 'school-wallet-secret.json');
+let printSecret = false;
 for (let i = 0; i < args.length; i++) {
   if (args[i].startsWith('--network=')) {
     networkArg = args[i].split('=')[1];
@@ -32,6 +41,13 @@ for (let i = 0; i < args.length; i++) {
     networkArg = 'mainnet';
   } else if (args[i] === '--testnet') {
     networkArg = 'testnet';
+  } else if (args[i] === '--out' && args[i + 1]) {
+    outFile = args[i + 1];
+    i++;
+  } else if (args[i].startsWith('--out=')) {
+    outFile = args[i].slice('--out='.length);
+  } else if (args[i] === '--print-secret') {
+    printSecret = true;
   }
 }
 
@@ -91,21 +107,52 @@ try {
       const publicKey = pair.publicKey();
       const secretKey = pair.secret();
 
+      // 2. Never write the raw secret to stdout: terminal scrollback, CI logs
+      // and screen shares all capture it. Store the master-key-encrypted blob
+      // in a 0600 file instead (utils/signerKeyManager, #1386).
+      const { initializeMasterKey, encryptSecretKey, isMasterKeyConfigured } = require('../backend/src/utils/signerKeyManager');
+      await initializeMasterKey();
+      if (!isMasterKeyConfigured()) {
+        throw new Error('SIGNER_MASTER_KEY is not configured (64 hex chars, or a configured secrets source).');
+      }
+      const encryptedSecret = encryptSecretKey(secretKey);
+      fs.writeFileSync(outFile, `${JSON.stringify({ publicKey, encryptedSecret }, null, 2)}\n`, { mode: 0o600 });
+      fs.chmodSync(outFile, 0o600);
+
       console.log('\n✅ New Stellar Keypair Generated:');
       console.log('   Public Key (Address): ', publicKey);
-      console.log('   Secret Key:           ', secretKey);
+      console.log(`   Encrypted secret written to: ${outFile} (mode 0600)`);
       console.log('─────────────────────────────────────────────────────────');
 
-      // 2. Security Warning
+      // 3. Security Warning
       console.log('\n⚠️  SECURITY WARNING:');
-      console.log('   - Keep your Secret Key SAFE and OFFLINE.');
-      console.log('   - Never commit or expose secret keys in version control.');
+      console.log('   - The secret key is NOT printed. Keep the encrypted file safe and offline.');
+      console.log('   - Never commit the encrypted file to version control.');
       console.log('   - The StellarEduPay backend only requires the Public Key (SCHOOL_WALLET_ADDRESS).');
       console.log('   - If you lose this secret key, you lose access to the funds!\n');
 
-      // 3. Account Funding
+      if (printSecret) {
+        if (process.env.CI === 'true' || !process.stdout.isTTY || !process.stdin.isTTY) {
+          throw new Error('--print-secret is disabled in CI and requires an interactive terminal.');
+        }
+        const readline = require('readline');
+        const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+        const answer = await new Promise((resolve) => {
+          rl.question('Type PRINT-SECRET to reveal the secret key: ', resolve);
+        });
+        rl.close();
+        if (answer.trim() === 'PRINT-SECRET') {
+          console.log('   Secret Key:           ', secretKey);
+        } else {
+          console.log('   Secret key was not printed.');
+        }
+      }
+
+      // 4. Account Funding
       if (isMainnet) {
         console.log('ℹ️  Mainnet Account Activation Guidance:');
+        console.log('   - For real funds, create the key in a hardware or custody wallet and');
+        console.log('     register only the public key with PUT /api/schools/:id/stellar-address.');
         console.log('   - Friendbot is NOT available on Stellar Public Mainnet.');
         console.log('   - To activate this account, send a minimum of 1.5 - 2 XLM to:');
         console.log(`     ${publicKey}`);
@@ -135,7 +182,8 @@ try {
       if (isMainnet) {
         console.log('   STELLAR_NETWORK=mainnet');
       }
-      console.log('3. Restart your backend server.');
+      console.log('3. Register the address with PUT /api/schools/:id/stellar-address');
+      console.log('   (or restart the backend after setting SCHOOL_WALLET_ADDRESS).');
       console.log('─────────────────────────────────────────────────────────\n');
 
     } catch (err) {

@@ -74,12 +74,20 @@ STELLAR_NETWORK=testnet
 SCHOOL_WALLET_ADDRESS=G_EXAMPLE_SCHOOL_WALLET_ADDRESS_HERE
 ```
 
-Alternatively, generate a wallet from the command line:
+Alternatively, generate a wallet from the command line. The secret key is
+**never printed**: it is encrypted with `SIGNER_MASTER_KEY` and written to
+`./school-wallet-secret.json` in mode `0600`. Use `--out <file>` to choose a
+different location. `--print-secret` is an explicit, interactive opt-in and is
+refused in CI or when stdout is not a TTY.
 
 ```bash
 cd backend && npm install
-node scripts/create-school-wallet.js
+cd ..
+SIGNER_MASTER_KEY=<64 hex chars> node scripts/create-school-wallet.js --out /secure/path/school-wallet.json
 ```
+
+For mainnet funds, prefer creating the key in a hardware or custody wallet and
+registering only the public key with `PUT /api/schools/:id/stellar-address`.
 
 To send a test payment, use [Stellar Laboratory → Transaction Builder](https://laboratory.stellar.org/#txbuilder?network=test):
 - **Destination**: your `SCHOOL_WALLET_ADDRESS`
