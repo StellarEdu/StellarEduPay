@@ -15,6 +15,11 @@
 
 const express = require('express');
 const router = express.Router();
+const { rl } = require('../middleware/rateLimiter');
+const { requireInternalToken } = require('../middleware/internalToken');
+
+const internalHeartbeatLimiter = rl(60 * 1000, 10, { error: 'Too many internal heartbeat attempts, please try again later.', code: 'RATE_LIMIT_EXCEEDED' }, { name: 'internal:backup-heartbeat' });
+router.use(internalHeartbeatLimiter, requireInternalToken('BACKUP_NOTIFY_TOKEN'));
 const { backupHeartbeat } = require('../controllers/backupHeartbeatController');
 const { backupVerificationHeartbeat } = require('../controllers/backupVerificationHeartbeatController');
 const { backupRestoreTestHeartbeat } = require('../controllers/backupRestoreTestHeartbeatController');
