@@ -4,8 +4,6 @@ const bcrypt = require('bcryptjs');
 const crypto = require('crypto');
 const speakeasy = require('speakeasy');
 const tokenService = require('../services/tokenService');
-const schoolCache = require('../services/schoolCacheInvalidator');
-const School = require('../models/schoolModel');
 const User = require('../models/userModel');
 const { logAudit } = require('../services/auditService');
 const logger = require('../utils/logger');
@@ -160,7 +158,7 @@ const TOTP_WINDOW = 1; // accept one step either side of now (clock skew)
  * matches while the stored step is older, so two concurrent uses of one code
  * cannot both succeed. A write error propagates to the caller.
  *
- * @param {import('mongoose').Model} Model  User or School
+ * @param {import('mongoose').Model} Model  the model that stores the secret (User)
  * @param {object} filter                   selects the single document
  * @param {string} secret                   plaintext base32 TOTP secret
  * @param {string} token                    submitted code
@@ -262,131 +260,6 @@ async function rejectIfMfaLocked(res, user) {
   return false;
 }
 
-/**
- * POST /api/auth/mfa/verify
- * Headers: X-School-Slug
- * Body: { secret, code }
- *
- * Verifies the TOTP code against the provided base32 secret, then enables MFA
- * for the school.  The client must call /mfa/setup first so that backup codes
- * are already stored.
- */
-async function verifyAndEnableMfa(req, res) {
-  const slug = req.headers['x-school-slug'];
-  const { secret, code } = req.body || {};
-
-  if (!slug) {
-    return res.status(400).json({ error: 'X-School-Slug header is required.', code: 'MISSING_SCHOOL_SLUG' });
-  }
-  if (!code) {
-    return res.status(400).json({ error: 'TOTP code is required.', code: 'MISSING_MFA_CODE' });
-  }
-
-  try {
-    const school = await School.findOne({ slug, isActive: true });
-    if (!school) {
-      return res.status(404).json({ error: 'School not found.', code: 'SCHOOL_NOT_FOUND' });
-    }
-
-    // Accept the secret from the request body (client sends it back after scanning QR)
-    // OR fall back to the pending secret already stored on the school.
-    const verifySecret = secret || (school.mfaSecret ? decryptMfaSecret(school.mfaSecret) : null);
-    if (!verifySecret) {
-      return res.status(400).json({ error: 'MFA setup must be completed first.', code: 'MFA_NOT_SETUP' });
-    }
-
-    const valid = await verifyAndRecordTotp(School, { slug }, verifySecret, code);
-
-    if (!valid) {
-      return res.status(400).json({ error: 'Invalid TOTP code.', code: 'INVALID_MFA_CODE' });
-    }
-
-    const updatedSchool = await School.findOneAndUpdate(
-      { slug },
-      {
-        $set: {
-          mfaEnabled: true,
-          mfaSecret: encryptMfaSecret(verifySecret),
-        },
-      },
-      { new: true }
-    );
-    if (updatedSchool) schoolCache.invalidate(updatedSchool);
-
-    await logAudit({
-      schoolId: school.schoolId || slug,
-      action: 'MFA_ENABLED',
-      performedBy: req.admin?.username || req.user?.userId || 'admin',
-      targetId: school._id?.toString() || slug,
-      targetType: 'school',
-      details: { slug },
-      result: 'success',
-      severity: 'high',
-    });
-
-    return res.json({ message: 'MFA enabled successfully.' });
-  } catch (err) {
-    logger.error('[MFA] verifyAndEnableMfa error', { error: err.message });
-    return res.status(500).json({ error: 'Failed to enable MFA.', code: 'MFA_ENABLE_ERROR' });
-  }
-}
-
-/**
- * POST /api/auth/mfa/disable
- * Headers: X-School-Slug
- * Body: { code }  — valid TOTP code required to confirm intent
- */
-async function disableMfa(req, res) {
-  const slug = req.headers['x-school-slug'];
-  const { code } = req.body || {};
-
-  if (!slug) {
-    return res.status(400).json({ error: 'X-School-Slug header is required.', code: 'MISSING_SCHOOL_SLUG' });
-  }
-  if (!code) {
-    return res.status(400).json({ error: 'TOTP code is required to disable MFA.', code: 'MISSING_MFA_CODE' });
-  }
-
-  try {
-    const school = await School.findOne({ slug, isActive: true });
-    if (!school) {
-      return res.status(404).json({ error: 'School not found.', code: 'SCHOOL_NOT_FOUND' });
-    }
-    if (!school.mfaSecret) {
-      return res.status(400).json({ error: 'MFA is not configured for this school.', code: 'MFA_NOT_CONFIGURED' });
-    }
-
-    const valid = await verifyAndRecordTotp(School, { slug }, decryptMfaSecret(school.mfaSecret), code);
-
-    if (!valid) {
-      return res.status(400).json({ error: 'Invalid TOTP code.', code: 'INVALID_MFA_CODE' });
-    }
-
-    const updatedSchool = await School.findOneAndUpdate(
-      { slug },
-      { $set: { mfaEnabled: false, mfaSecret: null, mfaBackupCodes: [] } },
-      { new: true }
-    );
-    if (updatedSchool) schoolCache.invalidate(updatedSchool);
-
-    await logAudit({
-      schoolId: school.schoolId || slug,
-      action: 'MFA_DISABLED',
-      performedBy: req.admin?.username || req.user?.userId || 'admin',
-      targetId: school._id?.toString() || slug,
-      targetType: 'school',
-      details: { slug },
-      result: 'success',
-      severity: 'high',
-    });
-
-    return res.json({ message: 'MFA disabled successfully.' });
-  } catch (err) {
-    logger.error('[MFA] disableMfa error', { error: err.message });
-    return res.status(500).json({ error: 'Failed to disable MFA.', code: 'MFA_DISABLE_ERROR' });
-  }
-}
-
 async function recordMfaFailure(req, user, reason) {
   const { recordLoginFailure, auditMfaFailure } = require('./authController');
   await recordLoginFailure(String(user.email).trim().toLowerCase()).catch(() => {});
@@ -404,9 +277,8 @@ async function clearMfaFailures(user) {
 }
 
 // ── User-level MFA route handlers ────────────────────────────────────────────
-// These operate on the authenticated User document (req.user.userId) rather than
-// a school document. User-level MFA takes precedence over school-level MFA at
-// login time, giving individual admins/owners their own second factor.
+// These operate on the authenticated User document (req.user.userId). Each
+// user has their own second factor; shared school-level MFA was removed.
 
 /**
  * POST /api/auth/mfa/user/setup
@@ -603,116 +475,6 @@ async function verifyAndEnableUserMfa(req, res) {
   }
 }
 
-/**
- * POST /api/auth/mfa/backup-codes/regenerate
- * Headers: X-School-Slug
- * Body: { code } (valid TOTP code) OR { password }
- *
- * Regenerates backup codes for a school. Requires step-up verification
- * (either a valid TOTP code or the school password) to prevent unauthorized
- * backup code rotation. Invalidates all previously issued codes.
- */
-async function regenerateBackupCodes(req, res) {
-  const slug = req.headers['x-school-slug'];
-  const { code, password } = req.body || {};
-
-  if (!slug) {
-    return res.status(400).json({ error: 'X-School-Slug header is required.', code: 'MISSING_SCHOOL_SLUG' });
-  }
-
-  try {
-    const school = await School.findOne({ slug, isActive: true });
-    if (!school) {
-      return res.status(404).json({ error: 'School not found.', code: 'SCHOOL_NOT_FOUND' });
-    }
-
-    // Verify step-up authentication
-    let verified = false;
-
-    // Step 1: Try TOTP code verification if provided
-    if (code) {
-      if (!school.mfaSecret) {
-        return res.status(400).json({
-          error: 'MFA is not configured for this school. Cannot use TOTP code for verification.',
-          code: 'MFA_NOT_CONFIGURED',
-        });
-      }
-      verified = await verifyAndRecordTotp(School, { slug }, decryptMfaSecret(school.mfaSecret), code);
-      if (!verified) {
-        return res.status(401).json({
-          error: 'Invalid TOTP code.',
-          code: 'INVALID_MFA_CODE',
-        });
-      }
-    }
-
-    // Step 2: Try password verification if TOTP failed and password provided
-    if (!verified && password) {
-      // For school-level MFA, we use an environment-based password or stored hash
-      const envPasswordHash = process.env.SCHOOL_ADMIN_PASSWORD_HASH;
-      const envPassword = process.env.SCHOOL_ADMIN_PASSWORD;
-
-      if (envPasswordHash) {
-        verified = await bcrypt.compare(password, envPasswordHash);
-      } else if (envPassword) {
-        // Timing-safe comparison for environment-based password
-        const crypto = require('crypto');
-        verified = crypto.timingSafeEqual(Buffer.from(password), Buffer.from(envPassword));
-      }
-      if (!verified) {
-        return res.status(401).json({
-          error: 'Invalid password.',
-          code: 'INVALID_PASSWORD',
-        });
-      }
-    }
-
-    // Require at least one form of verification
-    if (!verified) {
-      return res.status(400).json({
-        error: 'Either a valid TOTP code or password is required.',
-        code: 'VERIFICATION_REQUIRED',
-      });
-    }
-
-    // Generate new backup codes and invalidate old ones
-    const newCodes = generateBackupCodes();
-    const newCodeHashes = await hashBackupCodes(newCodes);
-    const updatedSchool = await School.findOneAndUpdate(
-      { slug },
-      {
-        $set: {
-          mfaBackupCodes: newCodeHashes.map((hash) => ({ hash, used: false })),
-        },
-      },
-      { new: true }
-    );
-    if (updatedSchool) schoolCache.invalidate(updatedSchool);
-
-    // Audit the backup code regeneration
-    await logAudit({
-      schoolId: school.schoolId || slug,
-      action: 'MFA_BACKUP_CODES_REGENERATED',
-      performedBy: req.admin?.username || req.admin?.email || 'admin',
-      targetId: school._id?.toString() || slug,
-      targetType: 'school',
-      details: {
-        slug,
-        verificationMethod: code ? 'TOTP' : 'password',
-      },
-      result: 'success',
-      severity: 'high',
-    });
-
-    return res.json({
-      message: 'Backup codes regenerated successfully.',
-      backupCodes: newCodes,
-    });
-  } catch (err) {
-    logger.error('[MFA] regenerateBackupCodes error', { error: err.message });
-    return res.status(500).json({ error: 'Failed to regenerate backup codes.', code: 'MFA_REGENERATE_ERROR' });
-  }
-}
 
 /**
  * POST /api/auth/mfa/user/disable
