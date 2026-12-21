@@ -102,6 +102,24 @@ describe('Tenant binding uses the single token verification path (#1941)', () =>
     expect(res.body.schoolId).toBe(SCHOOL_A.schoolId);
   });
 
+  it('allows a DB super-admin to use a school route and sets the requested schoolId', async () => {
+    const superToken = tokenService.sign({
+      role: 'user',
+      userId: 'user-1941',
+      schoolId: SCHOOL_A.schoolId,
+      roles: ['super_admin'],
+      tokenVersion: 0,
+    }).token;
+
+    const res = await request(app)
+      .get('/api/students')
+      .set('X-School-ID', SCHOOL_B.schoolId)
+      .set('Authorization', `Bearer ${superToken}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body.schoolId).toBe(SCHOOL_B.schoolId);
+  });
+
   it('does not trust a token signed with the raw JWT_SECRET (legacy scheme)', async () => {
     const legacy = jwt.sign({ role: 'user', userId: 'u', schoolId: SCHOOL_A.schoolId, roles: ['owner'] }, process.env.JWT_SECRET);
 

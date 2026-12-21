@@ -174,6 +174,11 @@ const MFA_ENROLLMENT_RESPONSE = {
   code: 'MFA_ENROLLMENT_REQUIRED',
 };
 
+function isSuperAdminPrincipal(decoded) {
+  return decoded.role === 'admin' ||
+    (Array.isArray(decoded.roles) && decoded.roles.includes('super_admin'));
+}
+
 // ── requireAdminAuth ──────────────────────────────────────────────────────────
 // Protects global super-admin endpoints. Accepts JWTs with role:'admin' (env
 // super-admin) or roles including 'super_admin' (DB super-admin).
@@ -210,9 +215,7 @@ async function requireAdminAuth(req, res, next) {
     }
 
     // Accept the old role:'admin' shape AND the new roles:['super_admin'] shape
-    const isSuperAdmin =
-      decoded.role === 'admin' ||
-      (Array.isArray(decoded.roles) && decoded.roles.includes('super_admin'));
+    const isSuperAdmin = isSuperAdminPrincipal(decoded);
 
     if (!isSuperAdmin) {
       return res.status(403).json({ error: 'Forbidden. Admin role required.', code: 'INSUFFICIENT_ROLE' });
@@ -290,13 +293,13 @@ function requireSchoolAuth(allowedRoles = []) {
       return res.status(403).json(MFA_ENROLLMENT_RESPONSE);
     }
 
-    // Super-admin bypass — break-glass access to all tenants
-    const isSuperAdmin =
-      decoded.role === 'admin' ||
-      (Array.isArray(decoded.roles) && decoded.roles.includes('super_admin'));
+    const isSuperAdmin = isSuperAdminPrincipal(decoded);
+    // Accept schoolId from X-School-ID header, URL param, or route param.
+    // URL param support enables EventSource (which cannot send custom headers).
+    const requestedSchoolId =
+      req.headers['x-school-id'] || req.query?.schoolId || req.params?.schoolId;
 
     if (!isSuperAdmin) {
-      // Tenant scope: non-super-admin tokens MUST have a schoolId
       if (!decoded.schoolId) {
         return res.status(403).json({
           error: 'Forbidden. Token is not scoped to a school.',
@@ -304,21 +307,16 @@ function requireSchoolAuth(allowedRoles = []) {
         });
       }
 
-      // Token schoolId must match the requested school.
-      // Accept schoolId from X-School-ID header, URL param, or route param.
-      // URL param support enables EventSource (which cannot send custom headers).
-      const requestedSchoolId = req.headers['x-school-id'] || req.query?.schoolId || req.params?.schoolId;
-      if (requestedSchoolId && decoded.schoolId !== requestedSchoolId) {
+      if (requestedSchoolId && String(decoded.schoolId) !== String(requestedSchoolId)) {
         return res.status(403).json({
           error: 'Forbidden. Token schoolId does not match the requested school.',
           code: 'TENANT_MISMATCH',
         });
       }
 
-      // Role check
-      if (allowedRoles.length > 0) {
-        const userRoles = Array.isArray(decoded.roles) ? decoded.roles : [];
-        const hasRole = allowedRoles.some((r) => userRoles.includes(r));
+      if (Array.isArray(allowedRoles) && allowedRoles.length > 0) {
+        const tokenRoles = Array.isArray(decoded.roles) ? decoded.roles : [];
+        const hasRole = tokenRoles.some((role) => allowedRoles.includes(role));
         if (!hasRole) {
           return res.status(403).json({
             error: `Forbidden. Required role: ${allowedRoles.join(' or ')}.`,
@@ -327,25 +325,14 @@ function requireSchoolAuth(allowedRoles = []) {
         }
       }
 
-      // Set req.schoolId from token — authoritative source for downstream use
       req.schoolId = decoded.schoolId;
-    }
-
-    // Tenant isolation: token schoolId must match X-School-ID header
-    const headerSchoolId = req.headers['x-school-id'];
-    const isEnvSuperAdmin = decoded.role === 'admin';
-    if (!isEnvSuperAdmin && headerSchoolId && decoded.schoolId && String(decoded.schoolId) !== String(headerSchoolId)) {
-      // A stale school selection is a client mistake, not a guessing attempt, so it
-      // is audited but never counts towards an IP or credential block (#1950).
-      return handleAuthFailure(req, res, ip, 'Token school does not match requested school.', 'TENANT_MISMATCH', { countTowardsBlock: false });
-    }
-
-    // Role check
-    if (Array.isArray(allowedRoles) && allowedRoles.length > 0 && !isEnvSuperAdmin) {
-      const tokenRoles = Array.isArray(decoded.roles) ? decoded.roles : [];
-      const hasRole = tokenRoles.some((r) => allowedRoles.includes(r));
-      if (!hasRole) {
-        return res.status(403).json({ error: 'Forbidden. Insufficient role.', code: 'INSUFFICIENT_ROLE' });
+    } else {
+      // Super-admins may override any tenant, but preserve the selected school
+      // on req for downstream handlers instead of leaving it undefined.
+      if (requestedSchoolId) {
+        req.schoolId = requestedSchoolId;
+      } else if (decoded.schoolId) {
+        req.schoolId = decoded.schoolId;
       }
     }
 
