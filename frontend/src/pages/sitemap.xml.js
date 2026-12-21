@@ -9,17 +9,15 @@
  * (they are disallowed in robots.txt and have X-Robots-Tag: noindex anyway).
  */
 
+import { getSiteOrigin } from '../utils/siteOrigin';
+
 export default function SitemapXml() {
   // Never rendered — getServerSideProps sends the raw XML response.
   return null;
 }
 
-export function getServerSideProps({ req, res }) {
-  // Derive the site origin at runtime from the environment variable or from
-  // the incoming request headers (for local dev / Codespaces / staging).
-  const siteUrl =
-    process.env.NEXT_PUBLIC_SITE_URL ||
-    `${req.headers['x-forwarded-proto'] || 'http'}://${req.headers.host}`;
+export function getServerSideProps({ res }) {
+  const siteUrl = getSiteOrigin();
 
   // Use today's date as lastmod so search engines know the content is fresh.
   const today = new Date().toISOString().slice(0, 10);
@@ -47,6 +45,7 @@ ${urlEntries}
 </urlset>`;
 
   res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+  res.setHeader('X-Robots-Tag', 'noindex, nofollow');
   // Cache for 1 hour; CDNs / proxies may cache up to 24 hours.
   res.setHeader('Cache-Control', 'public, max-age=3600, s-maxage=86400');
   res.write(sitemap);

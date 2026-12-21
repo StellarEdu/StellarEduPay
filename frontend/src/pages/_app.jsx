@@ -8,7 +8,7 @@ import ErrorBoundary from "../components/ErrorBoundary";
 import StepUpPrompt from "../components/StepUpPrompt";
 import { AdminAuthProvider } from "../hooks/AdminAuthContext";
 import i18n, { SUPPORTED_LOCALES } from "../i18n";
-import { ADMIN_ROUTES } from "../config/navigation";
+import { isNoIndexRoute } from "../config/navigation";
 
 export const ThemeContext = createContext({ dark: false, toggle: () => {} });
 export const useTheme = () => useContext(ThemeContext);
@@ -117,13 +117,11 @@ MyApp.getInitialProps = async ({ Component, ctx }) => {
     ? Component.getInitialProps(ctx)
     : {});
 
-  // #1385 — robots.txt only asks crawlers not to fetch these URLs; a page
-  // that's still linked from somewhere else can get indexed anyway without
-  // an explicit noindex signal. ADMIN_ROUTES is the canonical set of
-  // authenticated admin pages (dashboard, audit logs, fee adjustments,
-  // disputes, etc.), so it doubles as the noindex route list.
-  if (ctx.res && ADMIN_ROUTES.includes(ctx.pathname)) {
-    ctx.res.setHeader("X-Robots-Tag", "noindex");
+  // Robots.txt alone cannot prevent a linked URL from being indexed. Mark
+  // authenticated and credential-bearing routes directly in the response.
+  if (ctx.res && isNoIndexRoute(ctx.pathname)) {
+    ctx.res.setHeader("X-Robots-Tag", "noindex, nofollow");
+    ctx.res.setHeader("Referrer-Policy", "no-referrer");
   }
 
   const acceptLang = ctx.req?.headers?.["accept-language"] || "";

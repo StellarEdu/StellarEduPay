@@ -9,6 +9,10 @@ updates:
       stellar-sdk:
         patterns:
           - "@stellar/*"
+      babel:
+        patterns:
+          - "@babel/*"
+          - "babel-jest"
   - package-ecosystem: "npm"
     directory: "/backend"
     schedule:
