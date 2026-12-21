@@ -462,11 +462,6 @@ function denyAccessTokens(sessionIds) {
   }
 }
 
-/** Test helper: wipe every in-memory session/token structure. */
-function _resetStore() {
-  getStore().clear();
-}
-
 module.exports = {
   getStore,
   getTokenStoreType,
