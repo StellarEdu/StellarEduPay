@@ -6,6 +6,10 @@ node_modules/
 .env.local
 .env.*.local
 
+# Generated school wallet secret files (create-school-wallet.js)
+school-wallet-secret.json
+school-wallet-*.json
+
 # Logs
 logs/
 *.log

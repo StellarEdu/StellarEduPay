@@ -483,7 +483,7 @@ async function handleLogin(req, res) {
         await recordBackupCodeUse(user, consumed.user);
       }
     } else if (user.schoolId) {
-      // #1553 — The old shared-secret path (school.mfaSecret) is removed.
+      // #1553 — The old shared school secret path is removed.
       // A single TOTP secret shared across all staff is a known-bad pattern:
       // departing employees retain a valid factor, backup codes are shared,
       // and MFA events cannot be attributed to an individual in the audit trail.
@@ -527,7 +527,7 @@ async function handleLogin(req, res) {
   // own TOTP secret.  This closes the gap where a compromised password alone
   // grants full access.
   //
-  // The old school.mfaEnabled / school.mfaSecret check is intentionally removed
+  // The old school-wide MFA flag/secret check is intentionally removed
   // (issue #1553). A shared school-level secret is no longer a valid MFA signal.
   const userHasPersonalMfa = Boolean(user.mfaEnabled && user.mfaSecret);
   const schoolRequiresMfa  = Boolean(mfaSchool?.requireMfa);
