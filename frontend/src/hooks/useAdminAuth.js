@@ -7,6 +7,7 @@ import { apiUrl } from '../config/apiBase';
 const AUTH_ME_MAX_RETRIES = 3;
 // Base delay in ms for exponential backoff (1 s, 2 s, 4 s).
 const AUTH_ME_RETRY_BASE_MS = 1000;
+const IDLE_TIMEOUT_MS = 30 * 60 * 1000;
 
 /**
  * Fetch /auth/me with automatic exponential-backoff retry.
@@ -146,6 +147,25 @@ export function useAdminAuth() {
         setAuthMeError(true);
       });
   }, [applyAuthData]);
+
+  // End idle admin sessions after 30 minutes. Access-token refresh remains
+  // transparent while the user is active, but inactivity must not keep a
+  // financial-console session alive indefinitely.
+  useEffect(() => {
+    if (!isAdmin || typeof window === 'undefined') return undefined;
+    let timer;
+    const resetIdleTimer = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => { void logout(); }, IDLE_TIMEOUT_MS);
+    };
+    const events = ['pointerdown', 'keydown', 'scroll', 'touchstart'];
+    events.forEach((event) => window.addEventListener(event, resetIdleTimer, { passive: true }));
+    resetIdleTimer();
+    return () => {
+      window.clearTimeout(timer);
+      events.forEach((event) => window.removeEventListener(event, resetIdleTimer));
+    };
+  }, [isAdmin, logout]);
 
   const logout = useCallback(async () => {
     await fetch(apiUrl('/auth/logout'), {

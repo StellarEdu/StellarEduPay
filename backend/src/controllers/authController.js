@@ -197,7 +197,7 @@ async function issueRefreshToken(store, jwtPayload, refreshTTL, req, sessionId =
 
   // #1528 — absolute session lifetime. Rotation copies this forward, so it is
   // not extended by refreshing; the session ends at sessionMaxAge regardless.
-  const sessionMaxAge = Math.floor(Date.now() / 1000) + parseTTL('JWT_SESSION_MAX_LIFETIME', 30 * 86400);
+  const sessionMaxAge = Math.floor(Date.now() / 1000) + parseTTL('JWT_SESSION_MAX_LIFETIME', 12 * 3600);
 
   await store.setToken(refreshToken, refreshTTL, { familyId, sessionId, sessionMaxAge, ...jwtPayload });
 
@@ -325,7 +325,7 @@ async function handleEnvAdminLogin(req, res, { username, password, mfaCode }) {
 
   clearLoginFailures(loginId);
 
-  const accessTTL = parseTTL('JWT_ACCESS_TOKEN_TTL', 8 * 3600);
+  const accessTTL = parseTTL('JWT_ACCESS_TOKEN_TTL', 15 * 60);
   const refreshTTL = parseTTL('JWT_REFRESH_TOKEN_TTL', 30 * 86400);
 
   // #2035 — build the payload through the shared helper (no User doc for the
@@ -513,7 +513,7 @@ async function handleLogin(req, res) {
 
   clearLoginFailures(loginId);
 
-  const accessTTL  = parseTTL('JWT_ACCESS_TOKEN_TTL', 8 * 3600);
+  const accessTTL  = parseTTL('JWT_ACCESS_TOKEN_TTL', 15 * 60);
   const refreshTTL = parseTTL('JWT_REFRESH_TOKEN_TTL', 30 * 86400);
 
   // #1553 / #1356 — Determine whether MFA setup should be enforced.
@@ -615,7 +615,7 @@ async function refreshWithStore(req, res) {
           familyId: consumedFamilyId,
           sessionId: consumedRecord.sessionId,
         });
-        const accessTTL  = parseTTL('JWT_ACCESS_TOKEN_TTL', 8 * 3600);
+        const accessTTL  = parseTTL('JWT_ACCESS_TOKEN_TTL', 15 * 60);
         const refreshTTL = parseTTL('JWT_REFRESH_TOKEN_TTL', 30 * 86400);
         const successorMeta = await store.getToken(consumedRecord.successorToken).catch(() => null);
         if (successorMeta && !(await store.isFamilyRevoked(consumedFamilyId).catch(() => true))) {
@@ -664,7 +664,7 @@ async function refreshWithStore(req, res) {
     return res.status(401).json({ error: 'Session has reached its maximum lifetime. Please log in again.', code: 'SESSION_EXPIRED' });
   }
 
-  const accessTTL  = parseTTL('JWT_ACCESS_TOKEN_TTL', 8 * 3600);
+  const accessTTL  = parseTTL('JWT_ACCESS_TOKEN_TTL', 15 * 60);
   const refreshTTL = parseTTL('JWT_REFRESH_TOKEN_TTL', 30 * 86400);
 
   const newRefreshToken = crypto.randomBytes(40).toString('hex');
