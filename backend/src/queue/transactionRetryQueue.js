@@ -708,6 +708,12 @@ function getTransactionRetryQueue() {
   return transactionRetryQueue || null;
 }
 
+async function drainWorker() {
+  if (!retryWorker) return;
+  try { await retryWorker.pause(true); } catch (e) {}
+  if (retryWorker) await retryWorker.close();
+}
+
 module.exports = {
   initializeQueue,
   addTransactionToRetryQueue,
@@ -717,6 +723,7 @@ module.exports = {
   getTransactionRetryQueue,
   calculateBackoffDelay,
   shutdownQueue,
+  drainWorker,
   config,
   QUEUE_NAMES,
 };
