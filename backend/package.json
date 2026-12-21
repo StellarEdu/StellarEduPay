@@ -13,12 +13,9 @@
     "lint": "eslint src",
     "knip": "knip",
     "depcheck": "depcheck",
-    "create-wallet": "node ../scripts/create-school-wallet.js",
-    "migrate": "node scripts/migrate.js up",
-    "migrate:up": "node scripts/migrate.js up",
-    "migrate:down": "node scripts/migrate.js down",
-    "migrate:rollback": "node scripts/migrate.js down",
-    "migrate:status": "node scripts/migrate.js status"
+    "migrate": "node scripts/migrate.js",
+    "migrate:rollback": "node scripts/migrate.js rollback",
+    "create-wallet": "node ../scripts/create-school-wallet.js"
   },
   "dependencies": {
     "@aws-sdk/client-secrets-manager": "^3.1121.0",

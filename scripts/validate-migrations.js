@@ -17,6 +17,8 @@ const ROOT_SCRIPTS_DIR = path.join(DEFAULT_REPO_ROOT, 'scripts');
 
 const IGNORED_DIRS = new Set(['node_modules', 'coverage', '.git', 'dist', 'build', '.next']);
 
+const REQUIRED_EXPORTS = ['version', 'up', 'down'];
+
 function validateMigrations(opts = {}) {
   const repoRoot = path.resolve(opts.repoRoot || DEFAULT_REPO_ROOT);
   const migrationsDir = path.join(repoRoot, 'backend/migrations');
@@ -46,27 +48,18 @@ function validateMigrations(opts = {}) {
       migrations[number] = file;
     }
 
-    // Check the export contract: version must equal the basename without .js.
+    // Check the export contract statically (no require()): the file must expose
+    // `version`, `up` and `down`, and `version` must equal the basename without .js.
     const expectedVersion = path.basename(file, '.js');
-    let migration;
+    let source;
     try {
-      migration = require(path.join(migrationsDir, file));
+      source = fs.readFileSync(path.join(migrationsDir, file), 'utf8');
     } catch (err) {
-      issues.push(`❌ ${file}: failed to require() file — ${err.message}`);
+      issues.push(`❌ ${file}: failed to read file — ${err.message}`);
       continue;
     }
 
-    if (!migration.version || typeof migration.version !== 'string' || migration.version.trim() === '') {
-      issues.push(
-        `❌ ${file}: missing or empty "version" export ` +
-        `(expected version: '${expectedVersion}')`
-      );
-    } else if (migration.version !== expectedVersion) {
-      issues.push(
-        `❌ ${file}: version mismatch — ` +
-        `exported '${migration.version}' but filename requires '${expectedVersion}'`
-      );
-    }
+    issues.push(...validateExportShape(file, source, expectedVersion));
   }
 
   const numbers = Object.keys(migrations)
@@ -95,6 +88,7 @@ function validateMigrations(opts = {}) {
     console.error('  • Migration numbers must be unique');
     console.error('  • Migration numbers should be sequential (001, 002, 003, ...)');
     console.error('  • Every migration must export { version, up, down } where version === basename(file, ".js")');
+  console.error('  • Export shape is checked statically; no backend dependencies are required');
     console.error('  • No file may require/import a migration path that does not resolve');
     console.error('  • Root scripts/migrate-* files are forbidden; only scripts/migrate.js is allowed');
     throw new Error(issues.join('\n'));
@@ -104,6 +98,84 @@ function validateMigrations(opts = {}) {
   console.log('   Migrations are properly numbered and sequenced.');
   console.log('   Ad-hoc root migrate-* scripts are not present.');
   return true;
+}
+
+/**
+ * Statically inspect a migration's source for the export contract.
+ *
+ * This deliberately avoids require()ing the migration: the script runs from the
+ * repo root in CI where backend/node_modules (and therefore mongoose) is not
+ * installed. We only need to know that `module.exports` exposes `version`, `up`
+ * and `down`, and that `version` matches the filename.
+ */
+function validateExportShape(file, source, expectedVersion) {
+  const problems = [];
+  const stripped = stripComments(source);
+
+  const exportsMatch = stripped.match(/module\.exports\s*=\s*\{([\s\S]*?)\}\s*;?/);
+  if (!exportsMatch) {
+    problems.push(
+      `❌ ${file}: could not find a "module.exports = { ... }" object literal ` +
+      `(expected exports: ${REQUIRED_EXPORTS.join(', ')})`
+    );
+    return problems;
+  }
+
+  const body = exportsMatch[1];
+  const keys = extractObjectKeys(body);
+
+  for (const key of REQUIRED_EXPORTS) {
+    if (!keys.has(key)) {
+      problems.push(`❌ ${file}: missing "${key}" export in module.exports`);
+    }
+  }
+
+  if (keys.has('version')) {
+    const versionMatch = body.match(/\bversion\s*:\s*(['"`])((?:\\.|(?!\1)[\s\S])*)\1/);
+    if (!versionMatch) {
+      problems.push(
+        `❌ ${file}: "version" export must be a string literal ` +
+        `(expected version: '${expectedVersion}')`
+      );
+    } else {
+      const exported = versionMatch[2];
+      if (exported.trim() === '') {
+        problems.push(
+          `❌ ${file}: missing or empty "version" export ` +
+          `(expected version: '${expectedVersion}')`
+        );
+      } else if (exported !== expectedVersion) {
+        problems.push(
+          `❌ ${file}: version mismatch — ` +
+          `exported '${exported}' but filename requires '${expectedVersion}'`
+        );
+      }
+    }
+  }
+
+  return problems;
+}
+
+function stripComments(source) {
+  return source
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/(^|[^:\\])\/\/[^\n]*/g, '$1');
+}
+
+function extractObjectKeys(body) {
+  const keys = new Set();
+  // Shorthand properties: `up,` / `down,`
+  const shorthandRe = /(?:^|[,{\s])([A-Za-z_$][\w$]*)\s*(?=[,}])/g;
+  let m;
+  while ((m = shorthandRe.exec(body)) !== null) {
+    keys.add(m[1]);
+  }
+  // Explicit properties: `up: ...` / `'up': ...`
+  const explicitRe = /(?:^|[,{\s])(?:([A-Za-z_$][\w$]*)|(['"])([A-Za-z_$][\w$]*)\2)\s*:/g;
+  while ((m = explicitRe.exec(body)) !== null) {
+    keys.add(m[1] || m[3]);
+  }
+  return keys;
 }
 
 function findForbiddenMigrateScripts(scriptsDir) {
@@ -193,4 +265,9 @@ if (require.main === module) {
   }
 }
 
-module.exports = { validateMigrations, findDanglingMigrationReferences, findForbiddenMigrateScripts };
+module.exports = {
+  validateMigrations,
+  findDanglingMigrationReferences,
+  findForbiddenMigrateScripts,
+  validateExportShape,
+};

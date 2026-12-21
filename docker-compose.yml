@@ -3,6 +3,9 @@ version: '3.8'
 services:
   migrate:
     build: ./backend
+    # Canonical migration entry point: backend/scripts/migrate.js (issue #2225).
+    # The repo-root scripts/migrate.js is only a thin wrapper around this file;
+    # inside the backend image the backend script is the single implementation.
     command: ["node", "scripts/migrate.js"]
     environment:
       - MONGO_URI=mongodb://${MONGO_ROOT_USERNAME:?MONGO_ROOT_USERNAME must be set}:${MONGO_ROOT_PASSWORD:?MONGO_ROOT_PASSWORD must be set}@mongo:27017/stellaredupay?authSource=admin&replicaSet=rs0

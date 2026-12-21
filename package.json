@@ -22,12 +22,7 @@
     "seed": "node scripts/seed-test-data.js",
     "check-version-drift": "node scripts/check-version-drift.js",
     "validate:migrations": "node scripts/validate-migrations.js",
-    "check:docs-scripts": "node scripts/check-docs-scripts.js",
-    "migrate": "node backend/scripts/migrate.js up",
-    "migrate:up": "node backend/scripts/migrate.js up",
-    "migrate:down": "node backend/scripts/migrate.js rollback",
-    "migrate:status": "node backend/scripts/migrate.js check",
-    "test:backend": "cd backend && npm test"
+    "migrate": "node backend/scripts/migrate.js"
   },
   "devDependencies": {
     "@babel/core": "^7.29.13",

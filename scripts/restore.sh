@@ -26,6 +26,9 @@
 #   --dry-run    — Equivalent to DRY_RUN=true
 #   --yes / -y   — Skip interactive confirmation when DROP=true
 #   --drop       — Equivalent to DROP=true (convenience flag)
+#
+# After restoring, apply any pending schema migrations with the canonical CLI:
+#   node backend/scripts/migrate.js up
 
 set -euo pipefail
 
@@ -131,3 +134,4 @@ esac
 echo "[restore] Restoring from ${BACKUP_FILE} into ${MONGO_URI} (drop=${DROP}, oplogReplay=${OPLOG_REPLAY})"
 mongorestore --uri="${RESTORE_URI}" --archive="${ARCHIVE}" --gzip "${EXTRA_ARGS[@]}"
 echo "[restore] Restore complete"
+echo "[restore] Next step: apply pending migrations with: node backend/scripts/migrate.js up"

@@ -1,8 +1,9 @@
-# node:20-alpine pinned to this immutable manifest digest.
-# Node major version — keep in sync with the root .nvmrc.
-# Override at build time: docker build --build-arg NODE_VERSION=24 ...
-ARG NODE_VERSION=24
-FROM node@sha256:fb4cd12c85ee03686f6af5362a0b0d56d50c58a04632e6c0fb8363f609372293 AS deps
+# node:24-alpine pinned to this immutable manifest digest.
+# Node major version — keep in sync with the root .nvmrc (24) and the
+# `engines` field in package.json (>=24 <25). The tag makes the runtime
+# readable; the digest keeps the build reproducible. Dependabot
+# (package-ecosystem: docker) bumps the digest.
+FROM node:24-alpine@sha256:fb4cd12c85ee03686f6af5362a0b0d56d50c58a04632e6c0fb8363f609372293 AS deps
 
 # Stage 1 — production dependencies only (#1930). Only the manifests are
 # copied here, so this layer is cached until package*.json changes and no
@@ -11,7 +12,7 @@ WORKDIR /app
 COPY package.json package-lock.json .npmrc ./
 RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
 
-FROM node@sha256:fb4cd12c85ee03686f6af5362a0b0d56d50c58a04632e6c0fb8363f609372293
+FROM node:24-alpine@sha256:fb4cd12c85ee03686f6af5362a0b0d56d50c58a04632e6c0fb8363f609372293
 
 # tini: init process for PID 1 — forwards signals to Node and reaps zombies
 # node healthcheck: inline Node script replaces curl (smaller attack surface)

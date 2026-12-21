@@ -4,14 +4,18 @@
 /**
  * Migration CLI (container / deploy entrypoint)
  *
- * Unlike the repo-root scripts/migrate.js (which reaches up into backend/ and
- * is meant for local development from a full checkout), this script lives
- * inside the backend/ tree so it is present in the production Docker image and
- * can be invoked as the deploy-time migration step:
+ * This is the single canonical migration CLI for the project. It lives inside
+ * the backend/ tree so it is present in the production Docker image and can be
+ * invoked as the deploy-time migration step. The repo-root scripts/migrate.js
+ * is only a thin delegate that requires this file, so there is exactly one
+ * implementation of the migration commands and safety checks.
  *
  *   node scripts/migrate.js           # run all pending migrations
  *   node scripts/migrate.js rollback  # roll back the last applied migration
  *   node scripts/migrate.js check     # read-only schema-version check (no writes)
+ *
+ * All commands (run, rollback, check) and the duplicate-number guard live in
+ * src/services/migrationRunner.js, which this CLI delegates to.
  *
  * In Kubernetes the write commands run once per release in the migration Job
  * (deploy/k8s/backend-migrate-job.yaml). The backend Deployment only runs

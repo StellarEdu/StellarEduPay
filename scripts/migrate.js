@@ -4,10 +4,11 @@
 /**
  * Thin delegate for local development.
  *
- * The canonical migration CLI lives in backend/scripts/migrate.js because it is
- * included in the production image and used by Docker/Kubernetes deploy flows.
- * The repo-root script exists only to preserve the existing local workflow and
- * to forward to the backend entrypoint without duplicating logic.
+ * backend/scripts/migrate.js is the ONLY migration implementation in this
+ * repository. It ships in the production image and is used by Docker/Kubernetes
+ * deploy flows. This repo-root script exists solely to preserve the existing
+ * local workflow and forwards to the backend entrypoint without duplicating any
+ * migration logic.
  */
 
 const path = require('path');
