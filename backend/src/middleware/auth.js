@@ -19,10 +19,16 @@ const {
 // reach the server, so they are audited at most once per IP per window.
 const MISSING_TOKEN_AUDIT_WINDOW = 60; // seconds
 const SESSION_USER_CACHE_TTL = 30; // seconds; bounds deactivation staleness
+const CLAIMED_SCHOOL_CACHE_TTL = 60;
+const AUTH_FAILURE_AUDIT_WINDOW = 60;
 
 // Keyed by hashIp so the in-process audit sampler never holds a raw address.
 function missingTokenAuditKey(ip) {
   return `auth_missing_audit:${hashIp(ip)}`;
+}
+
+function authFailureAuditKey(ip, code) {
+  return `auth_failure_audit:${hashIp(ip)}:${code}`;
 }
 
 function sessionUserCacheKey(userId) {
@@ -33,8 +39,12 @@ function sessionUserCacheKey(userId) {
 // so it is only recorded as a claim when it names a school that actually exists.
 async function resolveClaimedSchoolId(headerValue) {
   if (typeof headerValue !== 'string' || !headerValue) return undefined;
+  const cacheKey = `auth_claimed_school:${headerValue}`;
+  const cached = get(cacheKey);
+  if (cached !== undefined) return cached || undefined;
   try {
     const school = await School.exists({ schoolId: headerValue });
+    set(cacheKey, school ? headerValue : null, CLAIMED_SCHOOL_CACHE_TTL);
     return school ? headerValue : undefined;
   } catch (err) {
     logger.warn('[AuthMiddleware] Failed to verify claimed school', { error: err.message });
@@ -117,10 +127,14 @@ async function handleAuthFailure(req, res, ip, reason, code, { countTowardsBlock
 
   // Every failure is audited under the system tenant, never under a tenant the
   // caller names. Missing-credential probes are sampled to one row per IP per window.
+  // Auth failures from attacker-controlled tokens are sampled per (IP, code)
+  // so invalid-token floods cannot turn the audit chain into a write-amplifier.
+  const sampledCode = ['MISSING_AUTH_TOKEN', 'INVALID_AUTH_TOKEN', 'TOKEN_EXPIRED', 'SESSION_REVOKED', 'TENANT_MISMATCH'].includes(code);
   let shouldAudit = true;
-  if (code === 'MISSING_AUTH_TOKEN') {
-    shouldAudit = !get(missingTokenAuditKey(ip));
-    if (shouldAudit) set(missingTokenAuditKey(ip), true, MISSING_TOKEN_AUDIT_WINDOW);
+  if (sampledCode) {
+    const key = code === 'MISSING_AUTH_TOKEN' ? missingTokenAuditKey(ip) : authFailureAuditKey(ip, code);
+    shouldAudit = !get(key);
+    if (shouldAudit) set(key, true, code === 'MISSING_AUTH_TOKEN' ? MISSING_TOKEN_AUDIT_WINDOW : AUTH_FAILURE_AUDIT_WINDOW);
   }
 
   if (shouldAudit) {
