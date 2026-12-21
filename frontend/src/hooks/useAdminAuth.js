@@ -148,25 +148,6 @@ export function useAdminAuth() {
       });
   }, [applyAuthData]);
 
-  // End idle admin sessions after 30 minutes. Access-token refresh remains
-  // transparent while the user is active, but inactivity must not keep a
-  // financial-console session alive indefinitely.
-  useEffect(() => {
-    if (!isAdmin || typeof window === 'undefined') return undefined;
-    let timer;
-    const resetIdleTimer = () => {
-      window.clearTimeout(timer);
-      timer = window.setTimeout(() => { void logout(); }, IDLE_TIMEOUT_MS);
-    };
-    const events = ['pointerdown', 'keydown', 'scroll', 'touchstart'];
-    events.forEach((event) => window.addEventListener(event, resetIdleTimer, { passive: true }));
-    resetIdleTimer();
-    return () => {
-      window.clearTimeout(timer);
-      events.forEach((event) => window.removeEventListener(event, resetIdleTimer));
-    };
-  }, [isAdmin, logout]);
-
   const logout = useCallback(async () => {
     await fetch(apiUrl('/auth/logout'), {
       method: 'POST',
@@ -185,6 +166,25 @@ export function useAdminAuth() {
     }
     router.push('/login');
   }, [router]);
+
+  // End idle admin sessions after 30 minutes. Access-token refresh remains
+  // transparent while the user is active, but inactivity must not keep a
+  // financial-console session alive indefinitely.
+  useEffect(() => {
+    if (!isAdmin || typeof window === 'undefined') return undefined;
+    let timer;
+    const resetIdleTimer = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => { void logout(); }, IDLE_TIMEOUT_MS);
+    };
+    const events = ['pointerdown', 'keydown', 'scroll', 'touchstart'];
+    events.forEach((event) => window.addEventListener(event, resetIdleTimer, { passive: true }));
+    resetIdleTimer();
+    return () => {
+      window.clearTimeout(timer);
+      events.forEach((event) => window.removeEventListener(event, resetIdleTimer));
+    };
+  }, [isAdmin, logout]);
 
   return { isAdmin, checked, login, logout, schoolId, userId, roles, authMeError, retryAuth };
 }

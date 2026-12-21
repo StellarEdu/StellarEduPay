@@ -527,7 +527,7 @@ async function verifyAndEnableUserMfa(req, res) {
     // just-completed enrolment takes effect immediately, without forcing the admin to
     // log in again.
     //
-    // Fix 1 (#1739): use parseTTL() so that JWT_ACCESS_TOKEN_TTL="8h" resolves to
+    // Fix 1 (#1739): use parseTTL() so that JWT_ACCESS_TOKEN_TTL="15m" resolves to
     // 28800 seconds instead of parseInt("8h") === 8 (the bug that caused 8-second TTLs).
     //
     // Fix 2 (#1739): rotate the refresh token — revoke the old restricted family and
@@ -540,7 +540,7 @@ async function verifyAndEnableUserMfa(req, res) {
       const { parseTTL } = require('../utils/ttl');
       const { role, userId: uid, schoolId, roles, tokenVersion } = req.user;
 
-      const accessTTL  = parseTTL('JWT_ACCESS_TOKEN_TTL',  8 * 3600);
+      const accessTTL  = parseTTL('JWT_ACCESS_TOKEN_TTL',  15 * 60);
       const refreshTTL = parseTTL('JWT_REFRESH_TOKEN_TTL', 30 * 86400);
 
       // Build the full, unrestricted payload (no mfaSetupPending).
