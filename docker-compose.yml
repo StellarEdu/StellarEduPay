@@ -32,7 +32,6 @@ services:
       - REDIS_PASSWORD=${REDIS_PASSWORD:?REDIS_PASSWORD must be set}
       - NODE_OPTIONS=--max-old-space-size=400
       - JWT_SECRET=${JWT_SECRET}
-      - JWT_EXPIRES_IN=8h
       - ADMIN_USERNAME=${ADMIN_USERNAME}
       - ADMIN_PASSWORD=${ADMIN_PASSWORD}
       # RECEIPT_SIGNATURE_SECRET — required (config schema marks it .required())

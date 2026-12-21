@@ -1,5 +1,12 @@
 # Security
 
+# Session lifetime model
+
+Admin access tokens are short-lived JWTs. The default access-token lifetime is 15 minutes and can be overridden with `JWT_ACCESS_TOKEN_TTL`; the refresh endpoint rotates refresh tokens transparently while the browser is active. Each refresh family has a server-enforced absolute lifetime of 12 hours by default (`JWT_SESSION_MAX_LIFETIME`), so refreshing cannot extend a session indefinitely.
+
+The frontend logs out after 30 minutes without pointer, keyboard, scroll, or touch activity. Logout and account deactivation revoke the refresh family, and token-version changes invalidate already-issued access tokens.
+
+
 ## MFA enforcement (`REQUIRE_MFA`)
 
 By default, TOTP MFA is opt-in per user (`User.mfaEnabled`) — a compromised admin password alone grants full access unless MFA was actively set up. Per-school MFA secrets were removed (#1946); `School.requireMfa` is now the only school-level MFA setting, and it is a policy flag.

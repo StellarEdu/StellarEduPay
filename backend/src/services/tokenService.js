@@ -27,7 +27,7 @@ function getSigningKey() {
 }
 
 function getAccessTTL() {
-  return parseTTL('JWT_ACCESS_TOKEN_TTL', 8 * 3600);
+  return parseTTL('JWT_ACCESS_TOKEN_TTL', 15 * 60);
 }
 
 // ── Session denylist ──────────────────────────────────────────────────────────
