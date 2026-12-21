@@ -208,6 +208,7 @@ describe('MFA enrolment gate (#1942)', () => {
 
       const cookie = login.headers['set-cookie'].find((c) => c.startsWith('admin_token='));
       const token = decodeURIComponent(cookie.split(';')[0].slice('admin_token='.length));
+      expect(tokenService.verify(token).mfaSetupPending).toBe(true);
 
       const blocked = await request(app).get('/api/students').set('Cookie', `admin_token=${token}`);
       expect(blocked.status).toBe(403);
