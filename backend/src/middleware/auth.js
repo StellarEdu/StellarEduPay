@@ -360,7 +360,48 @@ function requireSchoolAuth(allowedRoles = []) {
   };
 }
 
+// ── optionalAdminAuth (#2176) ─────────────────────────────────────────────────
+// Populates req.admin/req.user only when a valid super-admin token is present.
+// Anonymous callers, invalid/expired tokens, non-admin tokens and revoked or
+// MFA-enrolment-blocked sessions all continue unauthenticated: this guards a
+// public route, so it never 401s, audits a failure, or counts towards an IP
+// block. Downstream (schoolController) branches on the role, not mere presence.
+async function optionalAdminAuth(req, res, next) {
+  try {
+    const token = presentedToken(req);
+    if (!token) return next();
+
+    let decoded;
+    try {
+      decoded = tokenService.verify(token);
+    } catch (_) {
+      return next();
+    }
+
+    if (decoded.sid && await tokenService.isSessionRevoked(decoded.sid).catch(() => true)) {
+      return next();
+    }
+
+    if (isMfaEnrolmentBlocked(req, decoded)) return next();
+
+    const isSuperAdmin =
+      decoded.role === 'admin' ||
+      (Array.isArray(decoded.roles) && decoded.roles.includes('super_admin'));
+    if (!isSuperAdmin) return next();
+
+    const revoked = await checkSessionRevoked(decoded);
+    if (revoked) return next();
+
+    req.admin = decoded;
+    req.user = decoded;
+    return next();
+  } catch (_) {
+    return next();
+  }
+}
+
 module.exports = {
   requireAdminAuth,
   requireSchoolAuth,
+  optionalAdminAuth,
 };

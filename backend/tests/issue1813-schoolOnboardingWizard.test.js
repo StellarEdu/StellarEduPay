@@ -40,10 +40,6 @@ jest.mock('../src/services/invitationService', () => ({
 jest.mock('../src/models/feeStructureModel', () => ({
   countDocuments: (...args) => mockFeeStructureCount(...args),
 }));
-jest.mock('../src/services/paymentService', () => ({
-  hasDetectedPaymentForSchool: (...args) => mockPaymentDetected(...args),
-}), { virtual: true });
-
 const onboarding = require('../src/services/schoolOnboardingService');
 
 const VALID_DETAILS = {
