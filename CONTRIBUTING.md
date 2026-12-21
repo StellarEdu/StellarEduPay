@@ -125,12 +125,20 @@ docker-compose down
 
 ### Database Migrations
 
-If you need to run database migrations:
+Migrations are managed through the root `package.json` scripts (they delegate to `backend/scripts/migrate.js`):
 
 ```bash
-cd backend
-node migrations/001_backfill_remaining_balance.js
+# Apply all pending migrations
+npm run migrate:up
+
+# Roll back the last applied migration
+npm run migrate:down
+
+# Show which migrations have been applied
+npm run migrate:status
 ```
+
+`npm run migrate` is an alias for `npm run migrate:up`. The same `migrate*` scripts are also available from `backend/package.json` if you prefer to run them from that directory. See [docs/migrations.md](docs/migrations.md) for details.
 
 ---
 
@@ -375,6 +383,24 @@ npm test
 
 The backend tests also use mocks; no live MongoDB or Stellar Horizon connection is needed.
 
+### Accessibility Tests
+
+Automated accessibility checks use `jest-axe` for component-level tests and Playwright with `@axe-core/playwright` for end-to-end page scans. Both scripts live in `frontend/package.json` and run in the CI "Accessibility checks (axe)" job.
+
+```bash
+cd frontend
+
+# Component-level axe checks (PaymentForm, StudentForm, ConfirmationModal, Navbar, VerifyPayment)
+npm run test:a11y
+
+# End-to-end axe scans of /pay-fees, /login, /dashboard, /parent and /pay/link/[token]
+# (first time only: install the Chromium browser used by Playwright)
+npx playwright install --with-deps chromium
+npm run test:a11y:e2e
+```
+
+`test:a11y:e2e` builds the frontend and starts it with `next start` via `frontend/playwright.config.js`; API calls are mocked with `page.route`, so no backend or database is required. Any `serious` or `critical` axe violation fails the run.
+
 ### Test Coverage Requirements
 
 - **New features** must include unit tests
@@ -384,8 +410,11 @@ The backend tests also use mocks; no live MongoDB or Stellar Horizon connection 
 
 ### Writing Tests
 
-# Backend suite only
+To run only the backend suite from the project root:
+
+```bash
 npm run test:backend
+```
 
 - Be isolated and not depend on external services
 - Mock Stellar SDK calls to avoid hitting the network
@@ -555,6 +584,7 @@ The `CI` workflow (`.github/workflows/ci.yml`) must pass on every pull request b
 - `Lint frontend` — `next lint`
 - `test` — backend and frontend test suites
 - `coverage` — coverage ratchet
+- `Accessibility checks (axe)` — `npm run test:a11y` and `npm run test:a11y:e2e` in `frontend/`
 - `Dependency security audit`
 - `Validate migration numbering`
 - `Route manifest and frontend API contract` — generated route manifest and frontend API contract
@@ -733,7 +763,10 @@ describe('Fee Adjustment Engine', () => {
 ### Running Tests
 
 ```bash
-# Run all backend tests
+# Run all backend tests (from the project root)
+npm run test:backend
+
+# Or directly from the backend directory
 cd backend
 npm test
 

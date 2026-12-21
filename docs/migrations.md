@@ -28,7 +28,9 @@ package script:
 ```bash
 cd backend
 npm run migrate
-npm run migrate:rollback
+npm run migrate:up
+npm run migrate:down
+npm run migrate:status
 ```
 
 You can also invoke the script directly from the repository root:
