@@ -11,4 +11,8 @@ module.exports = {
       ],
     },
   },
+  // Backend tests run under their own Jest/Babel toolchain (backend/babel.config.js).
+  // Keep the root config from being picked up for files inside backend/ so the two
+  // trees do not interfere with each other's transforms.
+  ignore: [/node_modules/, /^backend\//],
 };
