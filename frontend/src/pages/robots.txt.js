@@ -3,26 +3,23 @@
  * deployment's real origin (NEXT_PUBLIC_SITE_URL env var) rather than a
  * hard-coded placeholder domain.
  *
- * Admin routes are derived from the shared navigation config so the Disallow
- * list cannot drift from the actual route set.
+ * Authenticated routes and sensitive token-bearing path patterns come from the
+ * shared navigation config; a regression test checks coverage of guarded routes.
  *
  * Issue #1582: replace the static public/robots.txt with this server-rendered
  * version to fix the hard-coded example.com domain and stale path entries.
  */
 
 import { ADMIN_ROUTES } from '../config/navigation';
+import { getSiteOrigin } from '../utils/siteOrigin';
 
 export default function RobotsTxt() {
   // Never rendered — getServerSideProps sends the raw text response.
   return null;
 }
 
-export function getServerSideProps({ req, res }) {
-  // Derive the site origin at runtime from the environment variable or from
-  // the incoming request headers (for local dev / Codespaces / staging).
-  const siteUrl =
-    process.env.NEXT_PUBLIC_SITE_URL ||
-    `${req.headers['x-forwarded-proto'] || 'http'}://${req.headers.host}`;
+export function getServerSideProps({ res }) {
+  const siteUrl = getSiteOrigin();
 
   const disallowLines = ADMIN_ROUTES.map((route) => `Disallow: ${route}`).join('\n');
 
@@ -40,6 +37,7 @@ export function getServerSideProps({ req, res }) {
   ].join('\n');
 
   res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+  res.setHeader('X-Robots-Tag', 'noindex, nofollow');
   // Cache for 1 hour; CDNs / proxies may cache up to 24 hours.
   res.setHeader('Cache-Control', 'public, max-age=3600, s-maxage=86400');
   res.write(robots);

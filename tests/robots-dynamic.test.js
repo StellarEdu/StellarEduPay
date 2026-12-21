@@ -10,7 +10,8 @@
  */
 
 const path = require('path');
-const { ADMIN_ROUTES } = require('../frontend/src/config/navigation');
+const { ADMIN_ROUTES, isNoIndexRoute } = require('../frontend/src/config/navigation');
+const { ADMIN_ROUTES: AUTHENTICATED_ROUTES } = require('../frontend/src/config/routes');
 
 // ── robots.txt generator ──────────────────────────────────────────────────────
 
@@ -46,6 +47,20 @@ describe('ADMIN_ROUTES config', () => {
 
   it('contains /login', () => {
     expect(ADMIN_ROUTES).toContain('/login');
+  });
+
+  it('includes every authenticated route from the route guard config', () => {
+    for (const route of AUTHENTICATED_ROUTES) {
+      expect(ADMIN_ROUTES).toContain(route);
+    }
+  });
+
+  it('matches parent and token-bearing payment routes for noindex headers', () => {
+    expect(isNoIndexRoute('/parent')).toBe(true);
+    expect(isNoIndexRoute('/parent/signed-token')).toBe(true);
+    expect(isNoIndexRoute('/pay/link/signed-token')).toBe(true);
+    expect(isNoIndexRoute('/pay/student-123')).toBe(true);
+    expect(isNoIndexRoute('/pay-fees')).toBe(false);
   });
 
   it('does not include /pay-fees (public page)', () => {
@@ -118,14 +133,18 @@ describe('robots.txt page generator', () => {
     process.env.NEXT_PUBLIC_SITE_URL = saved;
   });
 
-  it('falls back to request headers when NEXT_PUBLIC_SITE_URL is unset', async () => {
+  it('ignores request headers when NEXT_PUBLIC_SITE_URL is unset', async () => {
     const saved = process.env.NEXT_PUBLIC_SITE_URL;
     delete process.env.NEXT_PUBLIC_SITE_URL;
-    const ctx = mockContext();
+    const ctx = mockContext({
+      reqHeaders: { host: 'attacker.example', 'x-forwarded-proto': 'https' },
+    });
     await getServerSideProps(ctx);
     const body = ctx.res._getWritten();
-    expect(body).toContain('Sitemap: https://school.example.com/sitemap.xml');
+    expect(body).toContain('Sitemap: http://localhost:3000/sitemap.xml');
+    expect(body).not.toContain('attacker.example');
     if (saved !== undefined) process.env.NEXT_PUBLIC_SITE_URL = saved;
+    else delete process.env.NEXT_PUBLIC_SITE_URL;
   });
 
   it('contains a Disallow line for every admin route', async () => {
@@ -204,14 +223,18 @@ describe('sitemap.xml page generator', () => {
     else delete process.env.NEXT_PUBLIC_SITE_URL;
   });
 
-  it('falls back to request headers when NEXT_PUBLIC_SITE_URL is unset', async () => {
+  it('ignores request headers when NEXT_PUBLIC_SITE_URL is unset', async () => {
     const saved = process.env.NEXT_PUBLIC_SITE_URL;
     delete process.env.NEXT_PUBLIC_SITE_URL;
-    const ctx = mockContext();
+    const ctx = mockContext({
+      reqHeaders: { host: 'attacker.example', 'x-forwarded-proto': 'https' },
+    });
     await getServerSideProps(ctx);
     const body = ctx.res._getWritten();
-    expect(body).toContain('<loc>https://school.example.com/</loc>');
+    expect(body).toContain('<loc>http://localhost:3000/</loc>');
+    expect(body).not.toContain('attacker.example');
     if (saved !== undefined) process.env.NEXT_PUBLIC_SITE_URL = saved;
+    else delete process.env.NEXT_PUBLIC_SITE_URL;
   });
 
   it('includes /pay-fees', async () => {

@@ -1,31 +1,42 @@
 /**
- * Canonical list of admin/authenticated routes.
+ * Canonical list of routes that must not be indexed or crawled.
  *
- * Referenced by:
- *  - pages/robots.txt.js  — populates the Disallow list so no admin page is crawlable
- *  - src/pages/_app.jsx   — sets X-Robots-Tag: noindex on server-rendered admin pages
- *  - tests/robots.test.js — asserts every entry is present in the Disallow list
- *
- * When a new admin page is added, add its path here and it will automatically
- * be disallowed from crawling. Public (non-admin) pages must NOT appear in
- * this list.
+ * Authenticated routes are kept in sync with config/routes.js. Sensitive
+ * token-bearing routes use wildcard patterns so both robots.txt and the
+ * server-side response headers cover every token/identifier value.
  */
 const ADMIN_ROUTES = [
   '/dashboard',
+  '/students',
+  '/payments',
   '/reports',
   '/fees',
   '/fee-adjustments',
+  '/analytics',
+  '/refunds',
+  '/reminders',
+  '/webhooks',
+  '/source-validation-rules',
   '/audit-logs',
   '/disputes',
-  '/source-validation-rules',
+  '/settings',
+  '/security',
   '/login',
   '/mfa-setup',
   '/set-password',
   '/reset-password',
-  '/webhooks',
-  '/analytics',
-  '/refunds',
   '/unsubscribe',
+  '/parent',
+  '/parent/*',
+  '/pay/*',
 ];
 
-module.exports = { ADMIN_ROUTES };
+function isNoIndexRoute(pathname) {
+  return ADMIN_ROUTES.some((route) =>
+    route.endsWith('/*')
+      ? pathname.startsWith(route.slice(0, -1))
+      : pathname === route
+  );
+}
+
+module.exports = { ADMIN_ROUTES, isNoIndexRoute };
