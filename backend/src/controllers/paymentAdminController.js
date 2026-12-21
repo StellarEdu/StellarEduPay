@@ -987,18 +987,24 @@ async function verifyReceipt(req, res, next) {
     if (!mongoose.isValidObjectId(receiptId)) {
       return res.status(400).json({ error: 'Invalid receipt ID', code: 'VALIDATION_ERROR' });
     }
-    if (!mongoose.isValidObjectId(schoolId)) {
+    if (schoolId !== undefined && !schoolId.trim()) {
       return res.status(400).json({ error: 'Invalid school ID', code: 'VALIDATION_ERROR' });
     }
 
-    const receipt = await Receipt.findOne({ _id: receiptId, schoolId }).lean();
+    const receiptQuery = schoolId
+      ? { _id: receiptId, schoolId }
+      : { _id: receiptId };
+    const receipt = await Receipt.findOne(receiptQuery).lean();
     if (!receipt) return res.status(404).json({ error: 'Receipt not found', code: 'NOT_FOUND' });
 
+    const schoolLookup = School.findOne({ schoolId: receipt.schoolId });
+    const studentLookup = receipt.studentId
+      ? Student.findOne({ schoolId: receipt.schoolId, studentId: receipt.studentId })
+      : Promise.resolve(null);
+
     const [school, student] = await Promise.all([
-      School.findById(receipt.schoolId).select('name').lean(),
-      receipt.studentId
-        ? Student.findById(receipt.studentId).select('name').lean()
-        : Promise.resolve(null),
+      schoolLookup.select('name').lean(),
+      studentLookup.select ? studentLookup.select('name').lean() : studentLookup,
     ]);
 
     const base = {
