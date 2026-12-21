@@ -40,7 +40,7 @@
     "ioredis": "^6.0.0",
     "joi": "^17.13.0",
     "jsonwebtoken": "^9.0.2",
-    "mongoose": "^8.0.0",
+    "mongoose": "^9.13.6",
     "morgan": "^1.10.1",
     "multer": "^2.5.0",
     "node-cache": "^5.1.2",
