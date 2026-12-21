@@ -311,6 +311,25 @@ const fr = {
     WEAK_WEBHOOK_SECRET: "Le secret du webhook est trop faible. Utilisez une valeur plus longue et aléatoire.",
     WEBHOOK_ERROR: "Le webhook n'a pas pu être traité.",
     INVALID_DISPUTE_TRANSITION: "Ce litige ne peut pas passer au statut demandé.",
+
+    // Messages for backend codes added in issue #2222.
+    ADMIN_LOGIN_DISABLED: "La connexion administrateur est désactivée pour le moment. Veuillez contacter le support.",
+    DUPLICATE_STUDENT_ID: "Un élève avec cet identifiant existe déjà. Choisissez un autre identifiant.",
+    EVIDENCE_LIMIT_REACHED: "Cette limite de pièces justificatives est atteinte. Supprimez-en une ou contactez le support.",
+    EXPORT_TOO_LARGE: "L'export est trop volumineux. Affinez vos filtres pour réduire le nombre de lignes.",
+    INVALID_ADJUSTMENT: "Cet ajustement n'est pas valide. Vérifiez le montant et le type d'ajustement.",
+    INVALID_INPUT: "Certaines données saisies ne sont pas valides. Veuillez vérifier votre saisie.",
+    MEMO_ALLOCATION_FAILED: "Impossible d'attribuer un mémo de paiement. Veuillez réessayer.",
+    MFA_ENROLLMENT_REQUIRED: "Vous devez configurer l'authentification à deux facteurs avant de continuer. Accédez à la page de configuration MFA.",
+    MFA_RATE_LIMITED: "Trop de tentatives de vérification MFA. Veuillez patienter un moment puis réessayer.",
+    NO_SCHOOL_PAYMENT: "Aucun paiement n'a été trouvé pour cette école.",
+    PASSWORD_REUSED: "Ce mot de passe a déjà été utilisé. Choisissez un mot de passe différent.",
+    SEP10_CHALLENGE_INVALID: "Le défi d'authentification Stellar est invalide ou a expiré. Veuillez réessayer.",
+    SESSION_EXPIRED: "Votre session a expiré. Veuillez vous reconnecter.",
+    STREAM_LIMIT_EXCEEDED: "Trop de connexions en temps réel sont ouvertes. Fermez un onglet ou réessayez plus tard.",
+    STUDENT_NOT_FOUND: "Élève introuvable. Veuillez vérifier l'identifiant et réessayer.",
+    STUDENT_QUOTA_EXCEEDED: "Le quota d'élèves de votre école est atteint. Passez à une offre supérieure pour en ajouter davantage.",
+    TOKEN_STORE_UNAVAILABLE: "Le service de session est temporairement indisponible. Veuillez réessayer dans un instant.",
   },
 
   payFees: {

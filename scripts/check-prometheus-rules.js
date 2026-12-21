@@ -11,14 +11,23 @@
  * monitoring/prometheus.yml, and when a glob matches nothing.
  *
  * Usage: node scripts/check-prometheus-rules.js
+ *
+ * Also validates the Prometheus config and every alert rule file with
+ * promtool when it is available on PATH (or via PROMTOOL_BIN). The config
+ * references a bearer-token file (/etc/prometheus/metrics_token) that only
+ * exists in the deployed container, so the config is checked with
+ * `--syntax-only`; alert rules are still fully validated with
+ * `promtool check rules`, so a broken expression fails the job.
  */
 
 const fs = require('fs');
 const path = require('path');
+const { spawnSync } = require('child_process');
 
 const ROOT = path.join(__dirname, '..');
 const CONFIG_PATH = path.join(ROOT, 'monitoring/prometheus.yml');
 const ALERTS_DIR = path.join(ROOT, 'monitoring/alerts');
+const PROMTOOL = process.env.PROMTOOL_BIN || 'promtool';
 
 /** Extract the rule_files entries from prometheus.yml (simple YAML subset). */
 function readRuleFiles(configText) {
@@ -92,6 +101,69 @@ function main() {
 
   console.log(
     `All ${alertFiles.length} alert rule files in monitoring/alerts/ are loaded by rule_files.`
+  );
+
+  runPromtoolChecks(alertFiles);
+}
+
+/** Run promtool, returning { status, stdout, stderr } or null if unavailable. */
+function runPromtool(args) {
+  const result = spawnSync(PROMTOOL, args, { encoding: 'utf8' });
+  if (result.error) {
+    if (result.error.code === 'ENOENT') return null;
+    throw result.error;
+  }
+  return result;
+}
+
+/**
+ * Validate the Prometheus config and all alert rule files with promtool.
+ *
+ * The config is checked with `--syntax-only` because it references
+ * /etc/prometheus/metrics_token, which does not exist outside the container.
+ * Alert rules are validated in full so broken expressions fail the job.
+ */
+function runPromtoolChecks(alertFiles) {
+  const probe = runPromtool(['--version']);
+  if (probe === null) {
+    console.log(
+      `promtool not found (${PROMTOOL}); skipping config and rule validation.`
+    );
+    return;
+  }
+
+  const errors = [];
+
+  const configResult = runPromtool([
+    'check',
+    'config',
+    '--syntax-only',
+    CONFIG_PATH,
+  ]);
+  if (configResult.status !== 0) {
+    errors.push(
+      `promtool check config --syntax-only failed:\n${configResult.stdout}${configResult.stderr}`
+    );
+  }
+
+  for (const name of alertFiles) {
+    const file = path.join(ALERTS_DIR, name);
+    const ruleResult = runPromtool(['check', 'rules', file]);
+    if (ruleResult.status !== 0) {
+      errors.push(
+        `promtool check rules monitoring/alerts/${name} failed:\n${ruleResult.stdout}${ruleResult.stderr}`
+      );
+    }
+  }
+
+  if (errors.length > 0) {
+    for (const error of errors) console.error(`::error::${error.trim()}`);
+    console.error(`\n${errors.length} promtool check(s) failed.`);
+    process.exit(1);
+  }
+
+  console.log(
+    `promtool validated monitoring/prometheus.yml and ${alertFiles.length} alert rule file(s).`
   );
 }
 

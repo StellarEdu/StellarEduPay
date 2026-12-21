@@ -312,6 +312,25 @@ const en = {
     WEAK_WEBHOOK_SECRET: "The webhook secret is too weak. Use a longer, random value.",
     WEBHOOK_ERROR: "The webhook could not be processed.",
     INVALID_DISPUTE_TRANSITION: "This dispute cannot be moved to the requested status.",
+
+    // Messages for backend codes that previously had no UI text (issue #2222).
+    ADMIN_LOGIN_DISABLED: "Admin sign-in is disabled for this school. Please contact your school administrator.",
+    DUPLICATE_STUDENT_ID: "A student with this ID already exists. Please use a different student ID.",
+    EVIDENCE_LIMIT_REACHED: "This dispute has reached the maximum number of evidence files. Remove a file before adding another.",
+    EXPORT_TOO_LARGE: "This export is too large to generate. Narrow your filters (for example, a shorter date range or a single class) and try again.",
+    INVALID_ADJUSTMENT: "The fee adjustment is not valid. Check the amount and type, then try again.",
+    INVALID_INPUT: "Some of the submitted information is not valid. Please review the form and try again.",
+    MEMO_ALLOCATION_FAILED: "A payment memo could not be assigned right now. Please try again in a moment.",
+    MFA_ENROLLMENT_REQUIRED: "Your school requires two-factor authentication. Complete MFA setup to continue.",
+    MFA_RATE_LIMITED: "Too many verification attempts. Please wait a few minutes before trying again.",
+    NO_SCHOOL_PAYMENT: "No school payment was found for this request. Please check the payment details and try again.",
+    PASSWORD_REUSED: "You cannot reuse a previous password. Please choose a different password.",
+    SEP10_CHALLENGE_INVALID: "The Stellar sign-in challenge is invalid or has expired. Please request a new one and try again.",
+    SESSION_EXPIRED: "Your session has expired. Please log in again to continue.",
+    STREAM_LIMIT_EXCEEDED: "Too many live connections are open. Close other tabs or windows and try again.",
+    STUDENT_NOT_FOUND: "Student not found. Please check the student ID and try again.",
+    STUDENT_QUOTA_EXCEEDED: "Your school has reached its student limit. Upgrade your plan to add more students.",
+    TOKEN_STORE_UNAVAILABLE: "Sign-in is temporarily unavailable. Please try again in a few moments.",
   },
 
   payFees: {

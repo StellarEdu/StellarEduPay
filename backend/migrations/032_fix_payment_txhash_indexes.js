@@ -1,7 +1,20 @@
 'use strict';
 
 /**
- * Migration 032 — align payment txHash indexes with the model contract.
+ * Migration 040 — align payment txHash indexes with the model contract.
+ *
+ * Renumbered from 032_fix_payment_txhash_indexes to resolve the duplicate
+ * 032 prefix (see #2224). The exported version string is kept as the new
+ * basename; the runner's alias map maps the legacy version to this one so
+ * environments that already applied the old 032 version do not re-run it.
+ *
+ * Dependency order:
+ *   - Must run AFTER 037_migrate_transaction_hash_to_txhash, which renames
+ *     the legacy `transactionHash` field to `txHash`. Indexes built here
+ *     target `txHash`, so running before the rename would index a field
+ *     that does not yet exist on legacy documents.
+ *   - Must run BEFORE 035_backfill_monetary_stroops (now 043) and any
+ *     migration that relies on the unique (schoolId, txHash) guard.
  *
  * The application model declares two indexes on payments:
  *   - { schoolId: 1, txHash: 1 } unique
@@ -18,7 +31,7 @@
  *   violate multi-school uniqueness and could fail on real data.
  */
 
-const VERSION = '032_fix_payment_txhash_indexes';
+const VERSION = '040_fix_payment_txhash_indexes';
 
 async function up(db) {
   const collection = db.collection('payments');

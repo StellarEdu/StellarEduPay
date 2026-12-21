@@ -11,6 +11,11 @@
       "retryable": false,
       "userMessageKey": "errors.ACCOUNT_LOCKED"
     },
+    "ADMIN_LOGIN_DISABLED": {
+      "category": "auth",
+      "retryable": false,
+      "userMessageKey": "errors.ADMIN_LOGIN_DISABLED"
+    },
     "AMOUNT_TOO_HIGH": {
       "category": "payment",
       "retryable": false,
@@ -116,6 +121,11 @@
       "retryable": false,
       "userMessageKey": "errors.DUPLICATE_RULE"
     },
+    "DUPLICATE_STUDENT_ID": {
+      "category": "validation",
+      "retryable": false,
+      "userMessageKey": "errors.DUPLICATE_STUDENT_ID"
+    },
     "EMAIL_WEBHOOK_NOT_CONFIGURED": {
       "category": "integration",
       "retryable": false,
@@ -125,6 +135,16 @@
       "category": "resource",
       "retryable": false,
       "userMessageKey": "errors.EVENT_NOT_FOUND"
+    },
+    "EVIDENCE_LIMIT_REACHED": {
+      "category": "validation",
+      "retryable": false,
+      "userMessageKey": "errors.EVIDENCE_LIMIT_REACHED"
+    },
+    "EXPORT_TOO_LARGE": {
+      "category": "validation",
+      "retryable": false,
+      "userMessageKey": "errors.EXPORT_TOO_LARGE"
     },
     "FEE_STRUCTURE_NOT_FOUND": {
       "category": "payment",
@@ -196,6 +216,11 @@
       "retryable": false,
       "userMessageKey": "errors.INTERNAL_ERROR"
     },
+    "INVALID_ADJUSTMENT": {
+      "category": "validation",
+      "retryable": false,
+      "userMessageKey": "errors.INVALID_ADJUSTMENT"
+    },
     "INVALID_AMOUNT": {
       "category": "payment",
       "retryable": false,
@@ -245,6 +270,11 @@
       "category": "validation",
       "retryable": false,
       "userMessageKey": "errors.INVALID_HASH_TYPE"
+    },
+    "INVALID_INPUT": {
+      "category": "validation",
+      "retryable": false,
+      "userMessageKey": "errors.INVALID_INPUT"
     },
     "INVALID_JOB_STATE": {
       "category": "validation",
@@ -356,6 +386,11 @@
       "retryable": true,
       "userMessageKey": "errors.MAINTENANCE_MODE"
     },
+    "MEMO_ALLOCATION_FAILED": {
+      "category": "payment",
+      "retryable": true,
+      "userMessageKey": "errors.MEMO_ALLOCATION_FAILED"
+    },
     "MFA_ALREADY_ACTIVE": {
       "category": "auth",
       "retryable": false,
@@ -371,6 +406,11 @@
       "retryable": false,
       "userMessageKey": "errors.MFA_ENABLE_ERROR"
     },
+    "MFA_ENROLLMENT_REQUIRED": {
+      "category": "auth",
+      "retryable": false,
+      "userMessageKey": "errors.MFA_ENROLLMENT_REQUIRED"
+    },
     "MFA_NOT_AVAILABLE": {
       "category": "auth",
       "retryable": false,
@@ -385,6 +425,11 @@
       "category": "auth",
       "retryable": false,
       "userMessageKey": "errors.MFA_NOT_SETUP"
+    },
+    "MFA_RATE_LIMITED": {
+      "category": "auth",
+      "retryable": true,
+      "userMessageKey": "errors.MFA_RATE_LIMITED"
     },
     "MFA_REGENERATE_ERROR": {
       "category": "auth",
@@ -441,6 +486,11 @@
       "retryable": false,
       "userMessageKey": "errors.MISSING_TIMESTAMP"
     },
+    "NO_SCHOOL_PAYMENT": {
+      "category": "payment",
+      "retryable": false,
+      "userMessageKey": "errors.NO_SCHOOL_PAYMENT"
+    },
     "NOT_FLAGGED": {
       "category": "validation",
       "retryable": false,
@@ -485,6 +535,11 @@
       "category": "auth",
       "retryable": false,
       "userMessageKey": "errors.PAY_CONTEXT_STUDENT_MISMATCH"
+    },
+    "PASSWORD_REUSED": {
+      "category": "auth",
+      "retryable": false,
+      "userMessageKey": "errors.PASSWORD_REUSED"
     },
     "PDF_GENERATION_ERROR": {
       "category": "system",
@@ -546,6 +601,11 @@
       "retryable": false,
       "userMessageKey": "errors.SELF_DEMOTION_FORBIDDEN"
     },
+    "SEP10_CHALLENGE_INVALID": {
+      "category": "integration",
+      "retryable": false,
+      "userMessageKey": "errors.SEP10_CHALLENGE_INVALID"
+    },
     "SERVICE_UNAVAILABLE": {
       "category": "availability",
       "retryable": true,
@@ -555,6 +615,11 @@
       "category": "auth",
       "retryable": false,
       "userMessageKey": "errors.SESSION_CHECK_FAILED"
+    },
+    "SESSION_EXPIRED": {
+      "category": "auth",
+      "retryable": false,
+      "userMessageKey": "errors.SESSION_EXPIRED"
     },
     "SESSION_LIST_ERROR": {
       "category": "auth",
@@ -601,10 +666,25 @@
       "retryable": true,
       "userMessageKey": "errors.STEP_UP_UNAVAILABLE"
     },
+    "STREAM_LIMIT_EXCEEDED": {
+      "category": "availability",
+      "retryable": true,
+      "userMessageKey": "errors.STREAM_LIMIT_EXCEEDED"
+    },
     "STUDENT_ID_GENERATION_FAILED": {
       "category": "resource",
       "retryable": false,
       "userMessageKey": "errors.STUDENT_ID_GENERATION_FAILED"
+    },
+    "STUDENT_NOT_FOUND": {
+      "category": "resource",
+      "retryable": false,
+      "userMessageKey": "errors.STUDENT_NOT_FOUND"
+    },
+    "STUDENT_QUOTA_EXCEEDED": {
+      "category": "validation",
+      "retryable": false,
+      "userMessageKey": "errors.STUDENT_QUOTA_EXCEEDED"
     },
     "SYNC_IN_PROGRESS": {
       "category": "payment",
@@ -630,6 +710,11 @@
       "category": "auth",
       "retryable": true,
       "userMessageKey": "errors.TOKEN_STORE_ERROR"
+    },
+    "TOKEN_STORE_UNAVAILABLE": {
+      "category": "auth",
+      "retryable": true,
+      "userMessageKey": "errors.TOKEN_STORE_UNAVAILABLE"
     },
     "TX_FAILED": {
       "category": "payment",
