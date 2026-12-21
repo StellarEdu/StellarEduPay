@@ -30,6 +30,10 @@
 #                                the backup volume; it is wiped on exit.
 #
 # Encryption / off-site variables are documented in scripts/lib/backup-common.sh.
+#
+# Note: database migrations are managed by the single canonical CLI at
+# backend/scripts/migrate.js (see docs/migrations.md). Do not invoke a
+# separate root-level migration script.
 
 set -euo pipefail
 

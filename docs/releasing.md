@@ -7,9 +7,32 @@ automated with [release-please](https://github.com/googleapis/release-please)
 (`.github/workflows/release.yml`, `release-please-config.json`,
 `.release-please-manifest.json`).
 
+## Repository prerequisites (one-off, by a maintainer)
+
+release-please opens and updates its release PR through the GitHub API. Two
+repository settings are required before the pipeline can produce a release:
+
+1. **Allow GitHub Actions to create and approve pull requests** — enable under
+   *Settings → Actions → General → Workflow permissions*. Without it the
+   `release-please` job fails with
+   `GitHub Actions is not permitted to create or approve pull requests`.
+   Alternatively, supply a fine-grained PAT or a GitHub App installation token
+   to the workflow's `token:` input (the token needs `contents: write` and
+   `pull_requests: write`).
+2. **Squash merge only** — enable *Allow squash merging* and disable *Allow
+   merge commits* and *Allow rebase merging* under *Settings → General → Pull
+   requests*. With merge commits enabled, `main` accumulates messages such as
+   `Merge pull request #1234 from …`, which the conventional-commit parser
+   cannot read and which abort the release run. With squash merges the PR title
+   becomes the commit message on `main`.
+
+A PR-title lint (`.github/workflows/pr-title.yml`, using
+`amannn/action-semantic-pull-request`) enforces the Conventional Commits
+prefix on every PR, so a non-conventional title cannot be squash-merged.
+
 ## How a release happens
 
-1. PRs are squash-merged to `main` with a [Conventional Commits](https://www.conventionalcommits.org/) title:
+1. PRs are squash-merged to `main` with a [Conventional Commits](https://www.conventionalcommits.org/) title (enforced by the PR-title lint):
 
    | Prefix | Changelog section | Version bump |
    |--------|-------------------|--------------|
@@ -34,16 +57,19 @@ automated with [release-please](https://github.com/googleapis/release-please)
 ## Bootstrapping (one-off)
 
 `v1.0.0` is the first tagged release; the manifest is already at `1.0.0` and
-`CHANGELOG.md` holds the previously-unreleased history under `[1.0.0]`. After
-this change is merged, a maintainer tags the merge commit once:
+`CHANGELOG.md` holds the previously-unreleased history under `[1.0.0]`. Once
+the prerequisites above are in place and `main` is green, a maintainer tags the
+merge commit once:
 
 ```bash
 git tag -a v1.0.0 -m "v1.0.0" <merge-commit-sha>
 git push upstream v1.0.0
 ```
 
-and creates the matching GitHub release (or lets release-please create the
-next one). From then on no manual tagging is needed.
+and creates the matching GitHub release with the notes from `CHANGELOG.md`
+(or lets release-please create the next one). From then on no manual tagging is
+needed: every merged release PR produces the tag, the GitHub release and the
+versioned images.
 
 ## Which version is running?
 
