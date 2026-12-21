@@ -187,13 +187,15 @@ async function getAllStudents(req, res, next) {
       }
     }
 
-    // Field visibility is decided by role, not by the presence of req.admin
-    // (requireSchoolAuth sets req.admin for every authenticated user, so it is
-    // always truthy). Use an explicit allow-list so new PII fields are private
-    // by default. parentEmailHash is never selected: it is a blind index that
-    // would allow offline guessing of parent emails.
-    const role = req.user?.role || req.admin?.role;
-    const canSeeContact = role === 'owner' || role === 'staff';
+    // Field visibility is decided by the user's roles, not by the presence of
+    // req.admin (requireSchoolAuth sets req.admin for every authenticated user).
+    // School access tokens carry `roles: ['owner'|'staff'|'read_only', ...]`;
+    // there is no top-level `role`, so checking that always hid the contacts.
+    // Use an explicit allow-list so new PII fields are private by default.
+    // parentEmailHash is never selected: it is a blind index that would allow
+    // offline guessing of parent emails.
+    const roles = req.user?.roles || [];
+    const canSeeContact = roles.some((r) => r === 'owner' || r === 'staff');
     const projection = canSeeContact
       ? 'studentId name class feeAmount totalPaid remainingBalance feePaid paymentDeadline parentEmail parentPhone walletAddress reminderOptOut createdAt updatedAt'
       : 'studentId name class feeAmount totalPaid remainingBalance feePaid paymentDeadline';
