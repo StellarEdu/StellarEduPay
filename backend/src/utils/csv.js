@@ -14,19 +14,26 @@ const { Transform } = require('stream');
 // formula (or, for tab/CR, allow a formula to be smuggled past the check).
 const FORMULA_TRIGGER = /^[=+\-@\t\r]/;
 
+// Plain numbers (including negatives such as -25.5) are safe to emit as-is:
+// spreadsheet apps parse them as numbers, not formulas. Issue #2249.
+const NUMERIC_VALUE = /^-?\d+(\.\d+)?$/;
+
 /**
  * Escape a single CSV field value per RFC 4180.
  * Wraps in double-quotes when the value contains a comma, double-quote, CR or LF.
  * Internal double-quotes are doubled ("").
  * Leading formula-injection characters (=, +, -, @, tab, CR) are prefixed with
- * a single-quote so spreadsheet apps do not evaluate them as formulas.
+ * a single-quote so spreadsheet apps do not evaluate them as formulas, except
+ * for plain numeric values (numbers or strings matching /^-?\d+(\.\d+)?$/),
+ * which are emitted unchanged so spreadsheets keep them numeric (#2249).
  *
  * @param {*} value
  * @returns {string}
  */
 function csvEscape(value) {
   let str = String(value ?? '');
-  if (FORMULA_TRIGGER.test(str)) {
+  const isNumeric = typeof value === 'number' || NUMERIC_VALUE.test(str);
+  if (!isNumeric && FORMULA_TRIGGER.test(str)) {
     str = `'${str}`;
   }
   if (str.includes(',') || str.includes('"') || str.includes('\n') || str.includes('\r')) {
