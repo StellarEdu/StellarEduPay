@@ -77,11 +77,20 @@ function _getKey() {
  * Absent outside of a rotation window.
  */
 function _getPreviousKey() {
-  const hex = process.env.WEBHOOK_SECRET_ENCRYPTION_KEY_OLD || process.env.WEBHOOK_SECRET_ENCRYPTION_KEY_PREVIOUS;
+  const previous = process.env.WEBHOOK_SECRET_ENCRYPTION_KEY_PREVIOUS;
+  const legacy = process.env.WEBHOOK_SECRET_ENCRYPTION_KEY_OLD;
+  if (previous && legacy && previous.toLowerCase() !== legacy.toLowerCase()) {
+    throw new Error(
+      '[webhookSecretEncryption] WEBHOOK_SECRET_ENCRYPTION_KEY_PREVIOUS and the deprecated ' +
+      'WEBHOOK_SECRET_ENCRYPTION_KEY_OLD are both set and differ. Set only ' +
+      'WEBHOOK_SECRET_ENCRYPTION_KEY_PREVIOUS (see docs/security.md).'
+    );
+  }
+  const hex = previous || legacy;
   if (!hex) return null;
   if (!/^[0-9a-fA-F]{64}$/.test(hex)) {
     throw new Error(
-      '[webhookSecretEncryption] WEBHOOK_SECRET_ENCRYPTION_KEY_OLD / WEBHOOK_SECRET_ENCRYPTION_KEY_PREVIOUS must be a ' +
+      '[webhookSecretEncryption] WEBHOOK_SECRET_ENCRYPTION_KEY_PREVIOUS must be a ' +
       '64-character hex string (32 bytes), same format as WEBHOOK_SECRET_ENCRYPTION_KEY.'
     );
   }

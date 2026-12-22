@@ -140,6 +140,23 @@ const schema = Joi.object({
             "WEBHOOK_SECRET_ENCRYPTION_KEY must be exactly 64 hex characters.",
         }),
     }),
+  WEBHOOK_SECRET_ENCRYPTION_KEY_PREVIOUS: Joi.string()
+    .pattern(/^[0-9a-fA-F]{64}$/)
+    .allow(null, "")
+    .default(null)
+    .messages({
+      "string.pattern.base":
+        "WEBHOOK_SECRET_ENCRYPTION_KEY_PREVIOUS must be exactly 64 hex characters.",
+    }),
+  // Deprecated alias for WEBHOOK_SECRET_ENCRYPTION_KEY_PREVIOUS (#2259).
+  WEBHOOK_SECRET_ENCRYPTION_KEY_OLD: Joi.string()
+    .pattern(/^[0-9a-fA-F]{64}$/)
+    .allow(null, "")
+    .default(null)
+    .messages({
+      "string.pattern.base":
+        "WEBHOOK_SECRET_ENCRYPTION_KEY_OLD must be exactly 64 hex characters.",
+    }),
   ALLOW_PLAINTEXT_PII: Joi.boolean()
     .truthy("true")
     .falsy("false")
@@ -200,6 +217,23 @@ function validateEnv() {
     throw new Error(
       `[Config] Invalid environment configuration:\n${details}\n` +
         "Check your .env file against .env.example.",
+    );
+  }
+
+  // Webhook secret key rotation (#2259): WEBHOOK_SECRET_ENCRYPTION_KEY_PREVIOUS
+  // is the single supported grace key. WEBHOOK_SECRET_ENCRYPTION_KEY_OLD is a
+  // deprecated alias — reject the pair when both are set and differ.
+  const webhookPrevious = process.env.WEBHOOK_SECRET_ENCRYPTION_KEY_PREVIOUS;
+  const webhookLegacy = process.env.WEBHOOK_SECRET_ENCRYPTION_KEY_OLD;
+  if (
+    webhookPrevious &&
+    webhookLegacy &&
+    webhookPrevious.toLowerCase() !== webhookLegacy.toLowerCase()
+  ) {
+    throw new Error(
+      "[Config] WEBHOOK_SECRET_ENCRYPTION_KEY_PREVIOUS and the deprecated " +
+        "WEBHOOK_SECRET_ENCRYPTION_KEY_OLD are both set and differ. Set only " +
+        "WEBHOOK_SECRET_ENCRYPTION_KEY_PREVIOUS (see docs/security.md)."
     );
   }
 
