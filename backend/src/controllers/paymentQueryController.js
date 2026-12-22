@@ -5,6 +5,7 @@
  */
 
 const crypto = require('crypto');
+const mongoose = require('mongoose');
 const Payment = require('../models/paymentModel');
 const Student = require('../models/studentModel');
 const PendingVerification = require('../models/pendingVerificationModel');
@@ -291,28 +292,118 @@ async function getSuspiciousPayments(req, res, next) {
   }
 }
 
+// ── Pending verification pagination helpers (Issue #2251) ────────────────────
+const PENDING_MAX_LIMIT = 200;
+const PENDING_LAST_ERROR_MAX = 200;
+
+const PENDING_PROJECTION = {
+  _id: 1,
+  txHash: 1,
+  studentId: 1,
+  status: 1,
+  attempts: 1,
+  nextRetryAt: 1,
+  lastAttemptAt: 1,
+  lastError: 1,
+  createdAt: 1,
+};
+
+function encodePendingCursor(doc) {
+  return Buffer.from(
+    JSON.stringify({ nextRetryAt: doc.nextRetryAt, _id: String(doc._id) }),
+  ).toString('base64');
+}
+
+function decodePendingCursor(token) {
+  if (!token) return null;
+  try {
+    const obj = JSON.parse(Buffer.from(String(token), 'base64').toString('utf-8'));
+    if (!obj || !obj._id) return null;
+    const nextRetryAt = obj.nextRetryAt ? new Date(obj.nextRetryAt) : null;
+    if (obj.nextRetryAt && Number.isNaN(nextRetryAt.getTime())) return null;
+    return { nextRetryAt, _id: obj._id };
+  } catch {
+    return null;
+  }
+}
+
+function truncateLastError(value) {
+  if (typeof value !== 'string') return value ?? null;
+  return value.length > PENDING_LAST_ERROR_MAX
+    ? `${value.slice(0, PENDING_LAST_ERROR_MAX)}…`
+    : value;
+}
+
+/**
+ * Bucket a lastError string into a coarse category for summary counts.
+ */
+function categorizeLastError(lastError) {
+  if (!lastError) return 'none';
+  const text = String(lastError).toLowerCase();
+  if (text.includes('timeout') || text.includes('timed out')) return 'timeout';
+  if (text.includes('network') || text.includes('econn') || text.includes('socket')) return 'network';
+  if (text.includes('not found') || text.includes('404')) return 'not_found';
+  if (text.includes('rate limit') || text.includes('429')) return 'rate_limited';
+  if (text.includes('invalid') || text.includes('malformed')) return 'invalid';
+  return 'other';
+}
+
 async function getPendingPayments(req, res, next) {
   try {
-    const pageNum = Math.max(1, parseInt(req.query.page, 10) || 1);
-    const pageSize = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 50));
-    const skip = (pageNum - 1) * pageSize;
-    const filter = { schoolId: req.schoolId, confirmationStatus: 'pending_confirmation' };
+    const limit = Math.min(
+      PENDING_MAX_LIMIT,
+      Math.max(1, parseInt(req.query.limit, 10) || 50),
+    );
+    const cursor = decodePendingCursor(req.query.cursor);
 
-    const [pending, total] = await Promise.all([
-      Payment.find(filter).sort({ confirmedAt: -1 }).skip(skip).limit(pageSize),
-      Payment.countDocuments(filter),
+    const filter = { schoolId: req.schoolId, status: 'pending' };
+    if (cursor) {
+      const cursorId = mongoose.Types.ObjectId.isValid(cursor._id)
+        ? new mongoose.Types.ObjectId(cursor._id)
+        : cursor._id;
+      filter.$or = cursor.nextRetryAt
+        ? [
+            { nextRetryAt: { $gt: cursor.nextRetryAt } },
+            { nextRetryAt: cursor.nextRetryAt, _id: { $gt: cursorId } },
+          ]
+        : [{ nextRetryAt: null }, { nextRetryAt: { $exists: false } }];
+    }
+
+    const [rows, total, categoryRows] = await Promise.all([
+      PendingVerification.find(filter, PENDING_PROJECTION)
+        .sort({ nextRetryAt: 1, _id: 1 })
+        .limit(limit + 1)
+        .lean(),
+      PendingVerification.countDocuments({ schoolId: req.schoolId, status: 'pending' }),
+      PendingVerification.aggregate([
+        { $match: { schoolId: req.schoolId, status: 'pending' } },
+        { $group: { _id: '$lastError', count: { $sum: 1 } } },
+      ]),
     ]);
 
+    const hasNext = rows.length > limit;
+    const page = hasNext ? rows.slice(0, limit) : rows;
+    const items = page.map((doc) => ({
+      ...doc,
+      lastError: truncateLastError(doc.lastError),
+    }));
+
+    const summaryByCategory = {};
+    for (const row of categoryRows) {
+      const key = categorizeLastError(row._id);
+      summaryByCategory[key] = (summaryByCategory[key] || 0) + row.count;
+    }
+
     res.json({
-      count: pending.length,
-      pending,
+      count: items.length,
+      pending: items,
+      total,
+      summary: { byLastErrorCategory: summaryByCategory },
       pagination: {
-        page: pageNum,
-        limit: pageSize,
+        limit,
         total,
-        totalPages: Math.ceil(total / pageSize),
-        hasNext: pageNum < Math.ceil(total / pageSize),
-        hasPrev: pageNum > 1,
+        hasNext,
+        nextCursor: hasNext ? encodePendingCursor(page[page.length - 1]) : null,
       },
     });
   } catch (err) {

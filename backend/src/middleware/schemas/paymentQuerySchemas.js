@@ -98,6 +98,13 @@ const paginationOnlySchema = Joi.object({
   ...paginationFields,
 });
 
+// ── getPendingPayments query schema (Issue #2251) ────────────────────────────
+// Cursor pagination on (nextRetryAt, _id); limit capped at 200.
+const getPendingPaymentsSchema = Joi.object({
+  limit: Joi.number().integer().min(1).max(200).default(50),
+  cursor: Joi.string().max(512).optional(),
+});
+
 module.exports = {
   getAllPaymentsSchema,
   getPaymentInstructionsQuerySchema,
