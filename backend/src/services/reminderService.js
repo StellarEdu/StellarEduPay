@@ -21,6 +21,7 @@ const { isTwilioConfigured } = require('./smsService');
 const emailProvider = require('./email/emailProvider');
 const config = require('../config');
 const logger = require('../utils/logger').child('ReminderService');
+const { localDayStartUTCForInstant } = require('../utils/timezone');
 
 const {
   REMINDER_INTERVAL_MS,
@@ -151,11 +152,10 @@ function isEligible(student, school) {
  * timezone.  This is used as the idempotency window — at most one reminder per
  * student per calendar day regardless of how many replicas fire or restarts occur.
  */
-function computeWindowStart(timezone) {
-  const opts = { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' };
-  const parts = new Intl.DateTimeFormat('en-CA', opts).formatToParts(new Date());
-  const isoDate = parts.map(p => p.value).join('').slice(0, 10); // YYYY-MM-DD
-  return new Date(isoDate + 'T00:00:00.000Z');
+function computeWindowStart(timezone, now = new Date()) {
+  // Issue #2254 — use the school's true local midnight (UTC instant) so schools
+  // far from UTC cannot get two reminders in one local calendar day.
+  return localDayStartUTCForInstant(timezone || 'UTC', now);
 }
 
 /**
