@@ -3,6 +3,7 @@
 const Outbox = require('../models/outboxModel');
 const logger = require('../utils/logger').child('OutboxAdminController');
 const { logAudit } = require('../services/auditService');
+const { parsePagination } = require('../utils/pagination');
 
 /**
  * GET /api/admin/outbox/dead-letter
@@ -10,8 +11,15 @@ const { logAudit } = require('../services/auditService');
  */
 async function listDeadLetterEvents(req, res, next) {
   try {
-    const limit = parseInt(req.query.limit, 10) || 50;
-    const offset = parseInt(req.query.offset, 10) || 0;
+    const { limit, skip: offset, error } = parsePagination(req, {
+      defaultLimit: 50,
+      maxLimit: 200,
+      strict: true,
+    });
+
+    if (error) {
+      return res.status(400).json({ error, code: 'INVALID_PAGINATION' });
+    }
 
     const total = await Outbox.countDocuments({ deadLettered: true });
     const events = await Outbox.find({ deadLettered: true })
