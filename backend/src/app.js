@@ -321,7 +321,7 @@ app.use('/api/claimable-balances', claimableBalanceRoutes);
 // #1583 / #1593 / #1592: these routers document themselves as mounted here
 // but the mounts were lost in a merge; restored as part of #1632 so every
 // route in docs/openapi.json is actually reachable.
-app.use('/api/public-config', publicConfigRoutes);
+// NOTE: /api/public-config is mounted earlier (before the rate limiter) — see #2248.
 app.use('/api/retry-queue', retryQueueRoutes);
 app.get('/api/consistency', requireAdminAuth, runConsistencyCheck);
 app.get('/api/version', versionInfo);

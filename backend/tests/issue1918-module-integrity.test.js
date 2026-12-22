@@ -131,4 +131,19 @@ describe('app.js router mounting (#1919)', () => {
   it('mounts /api/internal exactly once', () => {
     expect(app.match(/app\.use\('\/api\/internal', internalRoutes\);/g)).toHaveLength(1);
   });
+
+  it('mounts /api/public-config exactly once (#2248)', () => {
+    expect(app.match(/app\.use\('\/api\/public-config', publicConfigRoutes\);/g)).toHaveLength(1);
+  });
+
+  it('never mounts the same router twice (#2248)', () => {
+    const mounts = [...app.matchAll(/app\.use\(\s*'([^']+)'\s*,\s*([A-Za-z_$][\w$]*)\s*\)/g)];
+    const seen = new Map();
+    for (const [, mountPath, router] of mounts) {
+      const key = `${mountPath} -> ${router}`;
+      seen.set(key, (seen.get(key) || 0) + 1);
+    }
+    const duplicates = [...seen.entries()].filter(([, count]) => count > 1).map(([key]) => key);
+    expect(duplicates).toEqual([]);
+  });
 });
