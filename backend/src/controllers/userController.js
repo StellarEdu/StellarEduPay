@@ -190,17 +190,126 @@ async function createUser(req, res) {
   });
 }
 
-async function listUsers(req, res) {
-  const { schoolId, role, isActive } = req.query;
+// ── User list pagination helpers ───────────────────────────────────────────────
+const USER_LIST_MAX_LIMIT = 200;
+const USER_LIST_DEFAULT_LIMIT = 50;
 
-  const filter = {};
-  if (schoolId) filter.schoolId = schoolId;
+// Allowlist of fields exposed by user list endpoints (#2250).
+const USER_LIST_PROJECTION = {
+  email: 1,
+  name: 1,
+  roles: 1,
+  status: 1,
+  isActive: 1,
+  lastLoginAt: 1,
+  createdAt: 1,
+  mfaEnabled: 1,
+};
+
+// Fields returned to clients — strictly allowlisted (#2250).
+const USER_LIST_FIELDS = [
+  'email',
+  'name',
+  'roles',
+  'status',
+  'isActive',
+  'lastLoginAt',
+  'createdAt',
+  'mfaEnabled',
+];
+
+function toUserListEntry(doc) {
+  const entry = {};
+  for (const field of USER_LIST_FIELDS) {
+    if (doc[field] !== undefined) entry[field] = doc[field];
+  }
+  if (entry.status === undefined) {
+    entry.status = doc.isActive === false ? 'inactive' : 'active';
+  }
+  return entry;
+}
+
+function encodeUserCursor(user) {
+  return Buffer.from(JSON.stringify({
+    createdAt: user.createdAt,
+    _id: String(user._id),
+  })).toString('base64');
+}
+
+function decodeUserCursor(token) {
+  if (!token) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(String(token), 'base64').toString('utf-8'));
+    if (!parsed || !parsed.createdAt || !parsed._id) return null;
+    return { createdAt: new Date(parsed.createdAt), _id: parsed._id };
+  } catch {
+    return null;
+  }
+}
+
+function parseUserListLimit(raw) {
+  const parsed = parseInt(raw, 10);
+  if (!Number.isFinite(parsed) || parsed < 1) return USER_LIST_DEFAULT_LIMIT;
+  return Math.min(parsed, USER_LIST_MAX_LIMIT);
+}
+
+/**
+ * Build the shared filter for user list endpoints.
+ * Supports role, status (active|inactive) and q (email substring) filters.
+ */
+function buildUserListFilter(baseFilter, query = {}) {
+  const filter = { ...baseFilter };
+  const { role, status, isActive, q } = query;
+
   if (role) filter.roles = role;
-  if (isActive !== undefined) filter.isActive = isActive === 'true';
+  if (status === 'active') filter.isActive = true;
+  else if (status === 'inactive') filter.isActive = false;
+  else if (isActive !== undefined) filter.isActive = isActive === 'true';
 
-  const users = await User.find(filter).select('-passwordHash -invitationToken -resetToken').sort({ createdAt: -1 });
+  if (q && String(q).trim()) {
+    const escaped = String(q).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    filter.email = { $regex: escaped, $options: 'i' };
+  }
 
-  return res.json({ users });
+  return filter;
+}
+
+/**
+ * Cursor-paginated user query. Stable order: createdAt desc, _id desc.
+ */
+async function queryUserPage(baseFilter, query = {}) {
+  const limit = parseUserListLimit(query.limit);
+  const filter = buildUserListFilter(baseFilter, query);
+
+  const cursor = decodeUserCursor(query.cursor);
+  if (cursor) {
+    filter.$or = [
+      { createdAt: { $lt: cursor.createdAt } },
+      { createdAt: cursor.createdAt, _id: { $lt: cursor._id } },
+    ];
+  }
+
+  const docs = await User.find(filter)
+    .select(USER_LIST_PROJECTION)
+    .sort({ createdAt: -1, _id: -1 })
+    .limit(limit + 1)
+    .lean();
+
+  const hasMore = docs.length > limit;
+  const page = hasMore ? docs.slice(0, limit) : docs;
+  const nextCursor = hasMore && page.length > 0 ? encodeUserCursor(page[page.length - 1]) : null;
+
+  return { users: page, nextCursor, limit };
+}
+
+async function listUsers(req, res) {
+  const { schoolId } = req.query;
+  const baseFilter = {};
+  if (schoolId) baseFilter.schoolId = schoolId;
+
+  const { users, nextCursor, limit } = await queryUserPage(baseFilter, req.query);
+
+  return res.json({ users, nextCursor, limit });
 }
 
 async function getUser(req, res) {
@@ -410,9 +519,9 @@ async function listSchoolUsers(req, res) {
     });
   }
 
-  const users = await User.find({ schoolId }).select('-passwordHash -invitationToken -resetToken').sort({ createdAt: -1 });
+  const { users, nextCursor, limit } = await queryUserPage({ schoolId }, req.query);
 
-  return res.json({ users });
+  return res.json({ users, nextCursor, limit });
 }
 
 async function updateSchoolUser(req, res) {
