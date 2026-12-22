@@ -210,7 +210,17 @@ app.use(helmet({
 // request kept a full copy of each body in memory (including bulk imports).
 // Signature-verifying webhook routes capture the raw bytes themselves with a
 // route-level express.json({ verify }) — see routes/emailRoutes.js.
-app.use(express.json({ limit: config.MAX_BODY_SIZE }));
+// Issue #2240 — the bulk student import route mounts its own JSON parser with
+// the larger BULK_IMPORT_BODY_SIZE limit, so the global parser must skip it
+// (otherwise the 10kb global limit rejects the payload before the route runs).
+const globalJsonParser = express.json({ limit: config.MAX_BODY_SIZE });
+const BULK_IMPORT_PATH = '/api/students/bulk';
+app.use((req, res, next) => {
+  if (req.path === BULK_IMPORT_PATH) {
+    return next();
+  }
+  return globalJsonParser(req, res, next);
+});
 app.use(requestLogger());
 
 // ── Cache-Control: default-deny for every /api/* response (#2201) ─────────────
