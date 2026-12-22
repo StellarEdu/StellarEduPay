@@ -35,12 +35,72 @@ let _lastRunAt = null;
 let _lastRunSummary = null;
 let _channelStatus = null;
 
-// Circuit breaker state
+// Circuit breaker state — one breaker per (channel, provider) pair (#2256).
+// A broken provider for one channel/school must never stop reminders for others.
+const { CircuitBreaker, CB_STATE } = require('../utils/circuitBreaker');
+
 const CIRCUIT_FAILURE_THRESHOLD = 5;
 const CIRCUIT_HALF_OPEN_AFTER_MS = 10 * 60 * 1000; // 10 minutes
-let _circuitState = 'closed'; // 'closed' | 'open' | 'half-open'
-let _consecutiveFailures = 0;
-let _circuitOpenedAt = null;
+
+const _breakers = new Map();
+
+function _providerForChannel(channel) {
+  if (channel === 'email') return emailProvider.resolveProviderName() || 'smtp';
+  if (channel === 'sms' || channel === 'whatsapp') return 'twilio';
+  return 'unknown';
+}
+
+function getReminderBreaker(channel, provider) {
+  const prov = provider || _providerForChannel(channel);
+  const key = `${channel}:${prov}`;
+  let breaker = _breakers.get(key);
+  if (!breaker) {
+    breaker = new CircuitBreaker(`reminder_${channel}_${prov}`, {
+      failureThreshold: CIRCUIT_FAILURE_THRESHOLD,
+      resetTimeoutMs: CIRCUIT_HALF_OPEN_AFTER_MS,
+      successThreshold: 1,
+      onStateChange: (oldState, newState) => {
+        logger.warn('Reminder circuit state changed', { channel, provider: prov, oldState, newState });
+      },
+    });
+    _breakers.set(key, breaker);
+  }
+  return breaker;
+}
+
+/**
+ * Classify a send error. Only provider-side failures (network, 5xx, 429)
+ * count toward the breaker threshold; recipient errors (invalid address or
+ * phone number) are routed to suppression/validation handling instead.
+ */
+function isProviderFailure(err) {
+  if (!err) return false;
+  const code = String(err.code || err.status || err.statusCode || '').toUpperCase();
+  const msg = String(err.message || '').toLowerCase();
+  if (['EINVALIDPHONE', 'EINVALIDEMAIL', 'INVALID_NUMBER', 'INVALID_ADDRESS', 'RECIPIENT_INVALID'].includes(code)) {
+    return false;
+  }
+  if (/invalid (phone|number|address|email)|not a valid|unsubscribed|suppressed/.test(msg)) {
+    return false;
+  }
+  if (code === 'ETIMEDOUT' || code === 'ECONNRESET' || code === 'ECONNREFUSED' || code === 'ENOTFOUND' || code === 'EAI_AGAIN') {
+    return true;
+  }
+  const status = Number(err.status || err.statusCode || 0);
+  if (status === 429 || (status >= 500 && status < 600)) return true;
+  if (/\b(429|5\d\d)\b/.test(msg)) return true;
+  if (/timeout|network|socket|unavailable|temporarily/.test(msg)) return true;
+  return false;
+}
+
+function getReminderCircuitStates() {
+  const out = {};
+  for (const [key, breaker] of _breakers.entries()) {
+    const [channel, provider] = key.split(':');
+    out[key] = { channel, provider, state: breaker.getState(), failures: breaker.getFailures() };
+  }
+  return out;
+}
 
 /**
  * Which reminder channels have a configured provider (#1788).
@@ -276,17 +336,6 @@ async function processReminders() {
       if (!isEligible(student, school)) {
         summary.skipped++;
         continue;
-      }
-
-      // Circuit breaker: check state before each send
-      if (_circuitState === 'open') {
-        if (Date.now() - _circuitOpenedAt >= CIRCUIT_HALF_OPEN_AFTER_MS) {
-          _circuitState = 'half-open';
-          logger.warn('Circuit half-open — testing email provider', { schoolId: school.schoolId });
-        } else {
-          summary.skipped++;
-          continue;
-        }
       }
 
       summary.eligible++;
