@@ -59,3 +59,22 @@ export function isValidStellarTxHash(hash) {
 }
 
 export const isStellarTxHash = isValidStellarTxHash;
+
+/**
+ * Build a Stellar explorer URL for a transaction hash.
+ *
+ * Issue #2236: the network must come from runtime config
+ * (`useRuntimeConfig().stellarNetwork`), never from the build-time
+ * NEXT_PUBLIC_STELLAR_NETWORK env var, so one container image works for both
+ * testnet and mainnet deployments.
+ *
+ * @param {string | null | undefined} network - 'mainnet' | 'testnet' (anything else falls back to testnet)
+ * @param {string | null | undefined} hash - transaction hash
+ * @returns {string | null} explorer URL, or null when there is no hash
+ */
+export function explorerTxUrl(network, hash) {
+  const raw = String(hash ?? "").trim();
+  if (!raw) return null;
+  const segment = String(network ?? "").toLowerCase() === "mainnet" ? "public" : "testnet";
+  return `https://stellar.expert/explorer/${segment}/tx/${raw}`;
+}
