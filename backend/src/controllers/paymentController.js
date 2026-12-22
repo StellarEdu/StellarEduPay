@@ -282,17 +282,27 @@ async function createPaymentIntent(req, res, next) {
     const { schoolId } = req;
     const { studentId, feeCategory } = req.body;
 
-    const student = await Student.findOne({ schoolId, studentId });
+    // #2238 — soft-deleted students must not be able to start a payment.
+    const student = await Student.findOne({ schoolId, studentId, deletedAt: null });
     if (!student) return res.status(404).json({ error: 'Student not found', code: 'NOT_FOUND' });
 
-    let feeAmount = student.feeAmount;
+    // #2238 — charge the remaining balance, never the full fee.
+    let feeAmount = computeRemainingBalance({
+      amount: student.feeAmount,
+      totalPaid: student.totalPaid || 0,
+      remainingBalance: student.remainingBalance,
+    });
     let categoryInfo = null;
 
     if (feeCategory && student.fees?.length > 0) {
       const fee = student.fees.find((f) => f.category === feeCategory);
       if (!fee) return res.status(400).json({ error: `Fee category '${feeCategory}' not found for student`, code: 'INVALID_FEE_CATEGORY' });
-      feeAmount = fee.amount;
-      categoryInfo = { category: fee.category, amount: fee.amount, paid: fee.paid, totalPaid: fee.totalPaid || 0, remainingBalance: computeRemainingBalance(fee) };
+      feeAmount = computeRemainingBalance(fee);
+      categoryInfo = { category: fee.category, amount: fee.amount, paid: fee.paid, totalPaid: fee.totalPaid || 0, remainingBalance: feeAmount };
+    }
+
+    if (!(feeAmount > 0)) {
+      return res.status(400).json({ error: 'Nothing is due for this student', code: 'NOTHING_DUE' });
     }
 
     const limitValidation = await validatePaymentAmount(feeAmount, { schoolId });
