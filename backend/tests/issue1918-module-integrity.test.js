@@ -16,12 +16,10 @@
 const fs = require('fs');
 const path = require('path');
 
-const SRC = path.join(__dirname, '..', 'src');
+const SRC = path.join(__dirname, '..', '..', 'src');
 
-const KNOWN_UNRESOLVED = new Set([
-  'services/sessionStore.js -> ./authController',
-  'services/__tests__/transactionPollingService.test.js -> ../fiatSnapshotService',
-]);
+// #2232: the KNOWN_UNRESOLVED debt list has been retired. Every relative
+// require under backend/src must resolve; there is no allow-list.
 
 function walk(dir) {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -51,22 +49,75 @@ describe('backend/src module integrity (#1918)', () => {
     expect(() => new Function(fs.readFileSync(file, 'utf8'))).not.toThrow();
   });
 
-  it('has no relative require that resolves to nothing, beyond the known debt list', () => {
-    const unexpected = [];
-    const unresolved = new Set();
+  it('has no relative require that resolves to nothing', () => {
+    const unresolved = [];
     for (const file of files) {
       const rel = path.relative(SRC, file);
       for (const match of fs.readFileSync(file, 'utf8').matchAll(requirePattern)) {
-        const key = `${rel} -> ${match[1]}`;
         if (resolves(file, match[1])) continue;
-        unresolved.add(key);
-        if (!KNOWN_UNRESOLVED.has(key)) unexpected.push(key);
+        unresolved.push(`${rel} -> ${match[1]}`);
       }
     }
-    expect(unexpected).toEqual([]);
-    // An allowlisted entry that now resolves (or whose require was removed) must leave the list.
-    const stale = [...KNOWN_UNRESOLVED].filter((key) => !unresolved.has(key));
-    expect(stale).toEqual([]);
+    expect(unresolved).toEqual([]);
+  });
+});
+
+describe('backend/src boot integrity (#2232)', () => {
+  const files = walk(SRC);
+
+  // Load-time failures (for example router.get(path, undefined)) only show up
+  // when a module is actually required, so require every source file with the
+  // database and Redis mocked out.
+  it('requires every source file without throwing', () => {
+    const failures = [];
+
+    jest.isolateModules(() => {
+      jest.doMock('mongoose', () => {
+        const model = () => ({});
+        return {
+          connect: jest.fn().mockResolvedValue(undefined),
+          disconnect: jest.fn().mockResolvedValue(undefined),
+          connection: { on: jest.fn(), once: jest.fn(), close: jest.fn() },
+          model,
+          Schema: class Schema {},
+          Types: { ObjectId: class ObjectId {} },
+        };
+      });
+      jest.doMock('ioredis', () => {
+        const Redis = jest.fn(() => ({
+          on: jest.fn(),
+          once: jest.fn(),
+          get: jest.fn().mockResolvedValue(null),
+          set: jest.fn().mockResolvedValue('OK'),
+          del: jest.fn().mockResolvedValue(1),
+          quit: jest.fn().mockResolvedValue('OK'),
+          disconnect: jest.fn(),
+        }));
+        Redis.Cluster = Redis;
+        return Redis;
+      });
+      jest.doMock('redis', () => ({
+        createClient: jest.fn(() => ({
+          on: jest.fn(),
+          connect: jest.fn().mockResolvedValue(undefined),
+          get: jest.fn().mockResolvedValue(null),
+          set: jest.fn().mockResolvedValue('OK'),
+          quit: jest.fn().mockResolvedValue(undefined),
+        })),
+      }));
+
+      for (const file of files) {
+        const rel = path.relative(SRC, file);
+        if (rel.endsWith('.test.js') || rel.includes(`${path.sep}__tests__${path.sep}`)) continue;
+        try {
+          require(file);
+        } catch (error) {
+          failures.push(`${rel}: ${error && error.message ? error.message : String(error)}`);
+        }
+      }
+    });
+
+    expect(failures).toEqual([]);
   });
 });
 

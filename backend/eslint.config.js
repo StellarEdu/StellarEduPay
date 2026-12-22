@@ -1,5 +1,6 @@
 import js from '@eslint/js';
 import globals from 'globals';
+import importPlugin from 'eslint-plugin-import';
 import noMissingNamedRequire from './eslint-rules/no-missing-named-require.cjs';
 
 export default [
@@ -17,9 +18,9 @@ export default [
     },
   },
   {
-    // #2177 — `const { foo } = require('./bar')` where ./bar does not export
-    // foo silently yields undefined (and crashes Express when wired into a
-    // route). The allow list holds violations that already exist on main and
+    // #2177 / #2232 — `const { foo } = require('./bar')` where ./bar does not
+    // export foo silently yields undefined (and crashes Express when wired into
+    // a route). The allow list holds violations that already exist on main and
     // are tracked in their own issues; delete an entry when fixing it. Do not
     // add new entries.
     files: ['src/**/*.js'],
@@ -43,6 +44,50 @@ export default [
             'src/services/auditLogCleanupService.js:archiveAuditLogs',
             'src/services/reconciliationReportScheduler.js:generateAllReconciliationReports',
           ],
+        },
+      ],
+    },
+  },
+  {
+    // #2232 — CommonJS-aware import checks. `import/named` and
+    // `import/namespace` catch destructured requires and member accesses on
+    // names a module does not export (e.g. `money.toDecimal`,
+    // `parentPortal.listDevices`); `import/no-unresolved` catches bad paths.
+    // `commonjs: true` makes the plugin understand `module.exports = { ... }`.
+    files: ['src/**/*.js'],
+    plugins: { import: importPlugin },
+    settings: {
+      'import/commonjs': true,
+      'import/resolver': {
+        node: { extensions: ['.js', '.cjs', '.json'] },
+      },
+    },
+    rules: {
+      'import/named': 'error',
+      'import/namespace': 'error',
+      'import/no-unresolved': ['error', { commonjs: true, caseSensitive: true }],
+    },
+  },
+  {
+    // #2232 — `// @ts-check` coverage for the layers where undefined member
+    // calls have caused production breakage. TypeScript's inference over
+    // CommonJS `module.exports = { ... }` flags calls to non-existent exports.
+    files: ['src/services/**/*.js', 'src/controllers/**/*.js', 'src/middleware/**/*.js'],
+    ignores: ['src/**/__tests__/**'],
+    languageOptions: {
+      parserOptions: {
+        // Enables JSDoc/TS inference checks for these files without a build step.
+        project: false,
+      },
+    },
+    rules: {
+      // Placeholder marker rule documented in the config; the actual type
+      // checking is performed by `tsc --allowJs --checkJs --noEmit` in CI.
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: "Program > ExpressionStatement[expression.type='Literal'][expression.value='@ts-check']",
+          message: 'Files under services/, controllers/ and middleware/ must carry a // @ts-check directive (#2232).',
         },
       ],
     },

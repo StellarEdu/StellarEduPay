@@ -7,11 +7,11 @@
  * every real probe is charged to the shared Horizon poll budget.
  */
 
-jest.mock('../src/config/database', () => ({
+jest.mock('../../src/config/database', () => ({
   healthCheck: jest.fn(async () => ({ healthy: true, latency: 2 })),
 }));
 
-jest.mock('../src/config/stellarConfig', () => {
+jest.mock('../../src/config/stellarConfig', () => {
   const call = jest.fn(async () => ({ records: [] }));
   return {
     horizonClient: {
@@ -26,36 +26,36 @@ jest.mock('../src/config/stellarConfig', () => {
   };
 });
 
-jest.mock('../src/config', () => ({
+jest.mock('../../src/config', () => ({
   STELLAR_NETWORK: 'testnet',
   HORIZON_URL: 'https://horizon.test',
   MAX_QUEUE_DEPTH: 100,
 }));
 
-jest.mock('../src/services/reminderService', () => ({ getReminderStatus: () => ({ status: 'ok' }) }));
-jest.mock('../src/services/currencyConversionService', () => ({ getCachedRates: () => ({}) }));
-jest.mock('../src/services/auditService', () => ({ getAuditHealth: () => ({ status: 'ok' }) }));
-jest.mock('../src/config/redisClient', () => ({
+jest.mock('../../src/services/reminderService', () => ({ getReminderStatus: () => ({ status: 'ok' }) }));
+jest.mock('../../src/services/currencyConversionService', () => ({ getCachedRates: () => ({}) }));
+jest.mock('../../src/services/auditService', () => ({ getAuditHealth: () => ({ status: 'ok' }) }));
+jest.mock('../../src/config/redisClient', () => ({
   getRedisStatus: () => ({ configured: false, status: 'not_configured' }),
 }));
-jest.mock('../src/services/workerHeartbeat', () => ({
+jest.mock('../../src/services/workerHeartbeat', () => ({
   checkLiveness: () => ({ allHealthy: true, workers: {} }),
   WORKER_NAMES: { TX_QUEUE_WORKER: 'txQueueWorker' },
 }));
-jest.mock('../src/queue/transactionQueue', () => ({ getRecoveryStatus: () => ({ status: 'ok' }) }));
-jest.mock('../src/services/shutdownManager', () => ({ isReady: () => true }));
-jest.mock('../src/services/studentPiiEncryption', () => ({ isEncryptionEnabled: () => true }));
-jest.mock('../src/services/webhookSecretEncryption', () => ({ isEncryptionEnabled: () => true }));
-jest.mock('../src/utils/buildInfo', () => ({ getBuildInfo: () => ({ version: '1.0.0', commit: 'abc' }) }));
-jest.mock('../src/metrics', () => ({ horizonUp: { set: jest.fn() } }));
-jest.mock('../src/services/retryServiceSelector', () => ({
+jest.mock('../../src/queue/transactionQueue', () => ({ getRecoveryStatus: () => ({ status: 'ok' }) }));
+jest.mock('../../src/services/shutdownManager', () => ({ isReady: () => true }));
+jest.mock('../../src/services/studentPiiEncryption', () => ({ isEncryptionEnabled: () => true }));
+jest.mock('../../src/services/webhookSecretEncryption', () => ({ isEncryptionEnabled: () => true }));
+jest.mock('../../src/utils/buildInfo', () => ({ getBuildInfo: () => ({ version: '1.0.0', commit: 'abc' }) }));
+jest.mock('../../src/metrics', () => ({ horizonUp: { set: jest.fn() } }));
+jest.mock('../../src/services/retryServiceSelector', () => ({
   getSelectedBackend: () => 'mongodb',
   isRunning: () => true,
 }));
-jest.mock('../src/config/retryQueueSetup', () => ({ getRetryQueueHealth: () => ({ status: 'ok' }) }));
-jest.mock('../src/services/transactionPollingService', () => ({ getHorizonUnreachableSince: () => null }));
+jest.mock('../../src/config/retryQueueSetup', () => ({ getRetryQueueHealth: () => ({ status: 'ok' }) }));
+jest.mock('../../src/services/transactionPollingService', () => ({ getHorizonUnreachableSince: () => null }));
 
-jest.mock('../src/utils/logger', () => {
+jest.mock('../../src/utils/logger', () => {
   const make = () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() });
   const root = make();
   root.getLevel = () => 'info';
@@ -65,9 +65,9 @@ jest.mock('../src/utils/logger', () => {
 
 function loadController() {
   jest.resetModules();
-  const stellarConfig = require('../src/config/stellarConfig');
-  const { sharedPollBudget } = require('../src/services/horizonPollBudget');
-  const controller = require('../src/controllers/healthController');
+  const stellarConfig = require('../../src/config/stellarConfig');
+  const { sharedPollBudget } = require('../../src/services/horizonPollBudget');
+  const controller = require('../../src/controllers/healthController');
   return {
     controller,
     horizonCall: stellarConfig.__horizonCall,
