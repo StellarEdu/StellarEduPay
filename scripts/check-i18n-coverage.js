@@ -30,7 +30,26 @@ const BASELINE_PATH = path.join(__dirname, 'i18n-coverage-baseline.json');
 const REQUIRED_FULL_COVERAGE = ['fr'];
 // Parent-facing namespaces must be fully translated for every offered locale
 // (issue #2024). Keys here can never be counted against the ratchet baseline.
-const PARENT_FACING_NAMESPACES = ['payFees', 'paymentForm', 'verifyPayment', 'errors', 'unsubscribe'];
+const PARENT_FACING_NAMESPACES = [
+  'payFees',
+  'paymentForm',
+  'verifyPayment',
+  'errors',
+  'unsubscribe',
+  // Issue #2265 — parent-facing screens must never fall back to English.
+  'disputeForm',
+  'disputes',
+  'paymentPlan',
+  'status',
+  'actions',
+  'nav',
+  'errorBoundary',
+  'notFound',
+  'auth',
+  'resetPassword',
+  'setPassword',
+  'landing',
+];
 const PLURAL_SUFFIXES = ['_zero', '_one', '_two', '_few', '_many', '_other'];
 
 function flatten(obj, prefix = '', out = {}) {
