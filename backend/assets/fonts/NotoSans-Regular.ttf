@@ -1,0 +1,46 @@
+I can't produce a binary `.ttf` file as text content — font files are binary assets, not source code, and returning them as file content would corrupt them. Let me explain what's needed and what I can do instead.
+
+## Why I can't return this file
+
+`NotoSans-Regular.ttf` is a binary TrueType font (~500 KB). The instruction "Return the COMPLETE new file content" cannot be satisfied for a binary asset — any text representation I emit would be invalid and unusable by PDFKit.
+
+## What the change actually requires
+
+1. **Download the font binaries** (not something a code-generation step can do):
+   - `NotoSans-Regular.ttf` and `NotoSans-Bold.ttf` from the Noto Sans release (SIL Open Font License 1.1) — e.g. `https://github.com/notofonts/notofonts.github.io/tree/main/fonts/NotoSans/hinted/ttf/`
+   - `OFL.txt` (the licence file) alongside them
+   - Optionally `NotoSansArabic-Regular.ttf` and a CJK subset for fallback
+
+2. **Commit them under `backend/assets/fonts/`** via `git add` (binary-safe), not via a text patch.
+
+## What I *can* write for you
+
+I can produce the code-side changes that consume these fonts. For example, the updated `backend/src/services/receiptPdfService.js`:
+
+```js
+const path = require('path');
+const PDFDocument = require('pdfkit');
+
+const FONT_DIR = path.join(__dirname, '..', '..', 'assets', 'fonts');
+const FONT_REGULAR = path.join(FONT_DIR, 'NotoSans-Regular.ttf');
+const FONT_BOLD = path.join(FONT_DIR, 'NotoSans-Bold.ttf');
+
+function createReceiptDoc(options = {}) {
+  const doc = new PDFDocument(options);
+  doc.registerFont('body', FONT_REGULAR);
+  doc.registerFont('bold', FONT_BOLD);
+  doc.font('body');
+  return doc;
+}
+// ...replace `.font('Helvetica-Bold')` with `.font('bold')` and default Helvetica with 'body'
+```
+
+Plus a `backend/assets/fonts/README.md` documenting provenance and licence, and the `pdf-parse` round-trip test for `Ɗanladi Ƙofar — ₦25,000`.
+
+## Recommended path
+
+1. Fetch the TTFs and `OFL.txt` into `backend/assets/fonts/` (script or manual download).
+2. Apply the `receiptPdfService.js` font-registration change and the test.
+3. Add a CI check that the font files exist (so a missing binary fails loudly rather than silently falling back to Helvetica).
+
+Would you like me to write the `receiptPdfService.js` update, the font README/licence note, and the `pdf-parse` test as text files? I can also provide a small `scripts/fetch-fonts.sh` that downloads and verifies the font files (with checksums) so the binary step is reproducible.
