@@ -50,7 +50,7 @@ function loadTemplate(filename, { fresh = false } = {}) {
  * @param {boolean} [options.escape=false] - HTML-escape every {{key}} value.
  *   {{{key}}} is always substituted raw.
  */
-function renderTemplate(template, vars = {}, { escape = false } = {}) {
+function renderTemplate(template, vars = {}, { escape = false, strict = false } = {}) {
   const withConditionals = template.replace(
     /\{\{#if (\w+)\}\}([\s\S]*?)\{\{\/if\}\}/g,
     (_, key, inner) => (vars[key] ? inner : '')
@@ -58,6 +58,11 @@ function renderTemplate(template, vars = {}, { escape = false } = {}) {
   const value = (key) => (vars[key] != null ? String(vars[key]) : '');
   // Single pass so substituted values are never re-scanned for placeholders.
   return withConditionals.replace(/\{\{\{(\w+)\}\}\}|\{\{(\w+)\}\}/g, (_, rawKey, key) => {
+    const name = rawKey || key;
+    // Issue #2263: fail loudly instead of silently rendering blank text.
+    if (strict && (vars[name] == null || vars[name] === '')) {
+      throw new Error(`Missing template variable: ${name}`);
+    }
     if (rawKey) return value(rawKey);
     return escape ? escapeHtml(value(key)) : value(key);
   });
@@ -80,10 +85,11 @@ function renderEmailTemplate(name, vars, opts = {}) {
   const htmlVars = merged.primaryColor && !SAFE_COLOR_RE.test(merged.primaryColor)
     ? { ...merged, primaryColor: DEFAULT_PRIMARY_COLOR }
     : merged;
+  // Issue #2263: email templates render strictly — an unsupplied variable throws.
   return {
-    text: renderTemplate(loadTemplate(`${name}.txt`, opts), merged),
+    text: renderTemplate(loadTemplate(`${name}.txt`, opts), merged, { strict: true }),
     // Issue #1543: every substitution into the HTML variant is escaped by default.
-    html: renderTemplate(loadTemplate(`${name}.html`, opts), htmlVars, { escape: true }),
+    html: renderTemplate(loadTemplate(`${name}.html`, opts), htmlVars, { escape: true, strict: true }),
   };
 }
 
