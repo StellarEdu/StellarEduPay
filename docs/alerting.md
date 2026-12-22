@@ -52,7 +52,7 @@ which installs Prometheus, Alertmanager and the Prometheus Operator.
 2. Generate the `PrometheusRule` objects from the alert files:
    ```bash
    scripts/generate-prometheus-rules-crd.sh monitoring
-   kubectl apply -f k8s/monitoring/prometheus-rules.yaml
+   kubectl apply -f deploy/k8s/monitoring/prometheus-rules.yaml
    ```
    Regenerate and re-apply whenever files in `monitoring/alerts/` change.
 3. Configure Alertmanager receivers with the same routing as

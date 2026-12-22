@@ -4,6 +4,7 @@ const mongoose = require('mongoose');
 const softDelete = require('../utils/softDelete');
 const tenantScope = require('../plugins/tenantScope');
 const { encryptStudentPii, decryptStudentPii, hashParentEmail } = require('../services/studentPiiEncryption');
+const { deriveMuxedId } = require('../utils/muxedId');
 
 const feeCategorySchema = new mongoose.Schema(
   {
@@ -24,6 +25,10 @@ const studentSchema = new mongoose.Schema(
   {
     schoolId: { type: String, required: true },
     studentId: { type: String, required: true, maxlength: [28, 'studentId must not exceed 28 characters (Stellar memo limit)'] },
+    // #1805 — deterministic SEP-23/CAP-27 muxed account ID derived from
+    // (schoolId, studentId). Payments to the student's M… address are credited
+    // without a memo.
+    muxedId: { type: String, default: null, index: true },
     studentIdLower: { type: String, required: true, select: false },
     name: { type: String, required: true },
     nameLower: { type: String, required: true, select: false },
@@ -203,11 +208,17 @@ function setSearchKeys(student) {
 
 studentSchema.pre('validate', function (next) {
   setSearchKeys(this);
+  if (this.schoolId && this.studentId) {
+    this.muxedId = deriveMuxedId(this.schoolId, this.studentId);
+  }
   next();
 });
 
 studentSchema.pre('insertMany', function (next, docs) {
-  for (const doc of docs || []) setSearchKeys(doc);
+  for (const doc of docs || []) {
+    setSearchKeys(doc);
+    if (doc.schoolId && doc.studentId) doc.muxedId = deriveMuxedId(doc.schoolId, doc.studentId);
+  }
   next();
 });
 

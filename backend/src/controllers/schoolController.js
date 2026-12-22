@@ -24,6 +24,20 @@ const { isSupportedCurrency } = require('../services/currencyConversionService')
 // lives in one shared middleware. It accepts an X-Step-Up token from
 // POST /api/auth/step-up, or confirmPassword/mfaCode in the body.
 
+const SUPPORTED_ACCEPTED_ASSETS = ['XLM', 'USDC'];
+
+function normalizeAcceptedAssets(value) {
+  if (!Array.isArray(value) || value.length === 0) return null;
+  const normalized = [];
+  for (const entry of value) {
+    if (typeof entry !== 'string') return null;
+    const code = entry.trim().toUpperCase();
+    if (!SUPPORTED_ACCEPTED_ASSETS.includes(code)) return null;
+    if (!normalized.includes(code)) normalized.push(code);
+  }
+  return normalized.length ? normalized : null;
+}
+
 function isValidTimezone(tz) {
   try {
     Intl.DateTimeFormat(undefined, { timeZone: tz });
@@ -51,7 +65,7 @@ function walletBlockedResponse(res, wallet) {
 // POST /api/schools
 async function createSchool(req, res, next) {
   try {
-    const { name, slug, stellarAddress, network, adminEmail, address, timezone, suspiciousPaymentMultiplier, suspiciousAmountConfig } = req.body;
+    const { name, slug, stellarAddress, network, adminEmail, address, timezone, suspiciousPaymentMultiplier, suspiciousAmountConfig, acceptedAssets } = req.body;
 
     const errors = [];
     if (!name || typeof name !== 'string' || !name.trim())
@@ -76,6 +90,18 @@ async function createSchool(req, res, next) {
         error: 'Invalid timezone. Must be a valid IANA timezone string (e.g. Africa/Lagos)',
         code: 'INVALID_TIMEZONE',
       });
+    }
+
+    let normalizedAcceptedAssets = ['XLM'];
+    if (acceptedAssets !== undefined) {
+      const normalized = normalizeAcceptedAssets(acceptedAssets);
+      if (!normalized) {
+        return res.status(400).json({
+          error: 'acceptedAssets must be a non-empty array of supported assets (XLM, USDC)',
+          code: 'INVALID_ACCEPTED_ASSETS',
+        });
+      }
+      normalizedAcceptedAssets = normalized;
     }
 
     // Issue #889: Validate localCurrency against CoinGecko supported list
@@ -108,6 +134,7 @@ async function createSchool(req, res, next) {
       address: address || null,
       // A new wallet's pre-existing history is not ingested (#1818).
       ingestStartsAt: new Date(),
+      acceptedAssets: normalizedAcceptedAssets,
       ...(localCurrency !== undefined && { localCurrency: localCurrency.toUpperCase() }),
       ...(timezone !== undefined && { timezone }),
       ...(suspiciousPaymentMultiplier !== undefined && { suspiciousPaymentMultiplier }),
@@ -266,7 +293,7 @@ async function getSchool(req, res, next) {
 // PATCH /api/schools/:schoolSlug
 async function updateSchool(req, res, next) {
   try {
-    const allowed = ['name', 'stellarAddress', 'network', 'adminEmail', 'address', 'suspiciousPaymentMultiplier', 'suspiciousAmountConfig', 'localCurrency', 'classOptions'];
+    const allowed = ['name', 'stellarAddress', 'network', 'adminEmail', 'address', 'suspiciousPaymentMultiplier', 'suspiciousAmountConfig', 'localCurrency', 'classOptions', 'acceptedAssets'];
     const updates = {};
     for (const key of allowed) {
       if (req.body[key] !== undefined) updates[key] = req.body[key];
@@ -284,6 +311,18 @@ async function updateSchool(req, res, next) {
         error: 'stellarAddress must be a valid Stellar public key (Ed25519)',
         code: 'INVALID_STELLAR_ADDRESS',
       });
+    }
+
+    // Validate acceptedAssets if being updated (#675)
+    if (updates.acceptedAssets !== undefined) {
+      const normalized = normalizeAcceptedAssets(updates.acceptedAssets);
+      if (!normalized) {
+        return res.status(400).json({
+          error: 'acceptedAssets must be a non-empty array of supported assets (XLM, USDC)',
+          code: 'INVALID_ACCEPTED_ASSETS',
+        });
+      }
+      updates.acceptedAssets = normalized;
     }
 
     // Validate suspiciousPaymentMultiplier if being updated

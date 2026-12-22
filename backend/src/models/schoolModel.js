@@ -28,6 +28,17 @@ const schoolSchema = new mongoose.Schema(
       },
     },
     network:        { type: String, enum: ['testnet', 'mainnet'], default: 'testnet' },
+    // Per-school accepted asset codes (#675). Each code must be supported by
+    // the platform; defaults to XLM when omitted.
+    acceptedAssets: {
+      type: [String],
+      default: ['XLM'],
+      validate: {
+        validator: (value) => Array.isArray(value) && value.length > 0 &&
+          value.every((code) => ['XLM', 'USDC'].includes(String(code).toUpperCase())),
+        message: 'acceptedAssets must contain only supported asset codes (XLM, USDC)',
+      },
+    },
     /**
      * The wallet address this school used before its most recent rotation
      * (issue #1387). Set automatically by PUT /api/schools/:schoolId/stellar-address

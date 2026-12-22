@@ -3,7 +3,7 @@
 #
 # Each monitoring/alerts/*.yml file is wrapped as the `spec` of one
 # PrometheusRule (its `groups:` block is already the operator's format).
-# Output: k8s/monitoring/prometheus-rules.yaml (one document per alert file).
+# Output: deploy/k8s/monitoring/prometheus-rules.yaml (one document per alert file).
 #
 # Usage: scripts/generate-prometheus-rules-crd.sh [namespace]
 #   namespace defaults to "monitoring".
@@ -16,7 +16,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 ALERTS_DIR="$ROOT/monitoring/alerts"
-OUT="$ROOT/k8s/monitoring/prometheus-rules.yaml"
+OUT="$ROOT/deploy/k8s/monitoring/prometheus-rules.yaml"
 NAMESPACE="${1:-monitoring}"
 
 mkdir -p "$(dirname "$OUT")"

@@ -299,7 +299,10 @@ const paymentSchema = new mongoose.Schema(
     rejectionCode: { type: String, default: null, index: true },
     rejectionMessage: { type: String, default: null },
     rejectedAt: { type: Date, default: null },
-    memo: { type: String },
+    memo: { type: String, default: null },
+    // #1805 — muxed destination attribution metadata (SEP-23 / CAP-27).
+    muxedId: { type: String, default: null },
+    muxedAddress: { type: String, default: null },
     senderAddress: { type: String, default: null },
     isSuspicious: { type: Boolean, default: false },
     // #1799 — true when the payment arrived at a wallet address this school
@@ -408,6 +411,27 @@ const paymentSchema = new mongoose.Schema(
         },
       ],
     },
+
+    // #1804 — credited amount when the fee currency is fiat (same value as
+    // creditedAmount for fiat-denominated fees, null for crypto fees).
+    creditedFiatAmount: {
+      type: Number,
+      default: null,
+      validate: [
+        {
+          validator: (v) => v === null || v === undefined || (Number.isFinite(v) && v >= 0),
+          message: 'creditedFiatAmount must be a finite non-negative number or null',
+        },
+      ],
+    },
+
+    // #1804 — exchange-rate metadata captured for the credit. When a payment
+    // fits a locked intent quote, rateLocked is true and quoteExpiresAt records
+    // the quote window that was honoured.
+    exchangeRate: { type: Number, default: null },
+    rateSource: { type: String, default: null },
+    rateLocked: { type: Boolean, default: false },
+    quoteExpiresAt: { type: Date, default: null },
   },
   {
     timestamps: true,

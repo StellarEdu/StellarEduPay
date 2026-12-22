@@ -41,7 +41,18 @@ try {
 }
 
 const REPO_ROOT = path.resolve(__dirname, '..');
-const DEFAULT_FILES = [path.join(REPO_ROOT, 'deploy', 'k8s', 'ingress.yaml')];
+const DEPLOY_ROOT = path.join(REPO_ROOT, 'deploy');
+
+/** Walk the whole deploy/ tree so Ingress manifests outside deploy/k8s/ are not missed (issue #2229). */
+function walkDeployYaml(dir = DEPLOY_ROOT, out = []) {
+  if (!fs.existsSync(dir)) return out;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) walkDeployYaml(full, out);
+    else if (/\.ya?ml$/.test(entry.name)) out.push(full);
+  }
+  return out.sort();
+}
 
 function hostCovered(host, tlsHosts) {
   for (const tlsHost of tlsHosts) {
@@ -120,7 +131,8 @@ function ingressDocs(file) {
 }
 
 function main(argv) {
-  const files = argv.length > 0 ? argv.map((f) => path.resolve(f)) : DEFAULT_FILES;
+  const explicit = argv.length > 0;
+  const files = explicit ? argv.map((f) => path.resolve(f)) : walkDeployYaml();
   let failures = 0;
   let checked = 0;
 
@@ -133,8 +145,12 @@ function main(argv) {
     }
     const docs = ingressDocs(file);
     if (docs.length === 0) {
-      console.error(`::error file=${rel}::no Ingress object found`);
-      failures += 1;
+      // In whole-tree mode most manifests are not Ingress objects; only
+      // explicit file arguments require an Ingress to be present.
+      if (explicit) {
+        console.error(`::error file=${rel}::no Ingress object found`);
+        failures += 1;
+      }
       continue;
     }
     for (const doc of docs) {
@@ -146,6 +162,10 @@ function main(argv) {
     }
   }
 
+  if (!explicit && checked === 0) {
+    console.error('check-ingress-tls: no Ingress objects found under deploy/');
+    return 1;
+  }
   if (failures > 0) {
     console.error(`check-ingress-tls: ${failures} problem(s) across ${checked} Ingress object(s)`);
     return 1;

@@ -253,6 +253,43 @@ function checkDocsScripts() {
   console.log('✅ Docs script check passed! All `npm run` references in *.md exist.');
 }
 
+/**
+ * Root markdown file check (issue #2229)
+ *
+ * A pull-request description (PR_2014.md) was once committed at the repository
+ * root. Only the allow-listed project documents belong at the root; every other
+ * *.md file should live under docs/ (or be part of the change itself).
+ */
+const ALLOWED_ROOT_MARKDOWN = new Set([
+  'README.md',
+  'CONTRIBUTING.md',
+  'CHANGELOG.md',
+  'LICENSE.md',
+  'SECURITY.md',
+]);
+
+function checkRootMarkdown() {
+  const issues = [];
+  for (const entry of fs.readdirSync(REPO_ROOT, { withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    if (!entry.name.toLowerCase().endsWith('.md')) continue;
+    if (ALLOWED_ROOT_MARKDOWN.has(entry.name)) continue;
+    issues.push(`❌ '${entry.name}' is a stray markdown file at the repository root`);
+  }
+
+  if (issues.length > 0) {
+    console.error('\n❌ Root markdown check failed!\n');
+    issues.forEach(issue => console.error(issue));
+    console.error('\nOnly these markdown files may live at the repository root:');
+    console.error(`  ${[...ALLOWED_ROOT_MARKDOWN].join(', ')}`);
+    console.error('Move documentation to docs/ or merge it into an allow-listed file.');
+    process.exit(1);
+  }
+
+  console.log('✅ Root markdown check passed! No stray markdown files at the repository root.');
+}
+
 checkOrphanDirs();
 checkOrphanFiles();
+checkRootMarkdown();
 checkDocsScripts();

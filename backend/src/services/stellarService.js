@@ -32,6 +32,8 @@ function extractCreditableOperations(tx, operations) {
     amountStroops: toStroops(o.amount),
     payOp: o.payOp,
     senderAddress: o.payOp ? o.payOp.from || null : null,
+    muxedId: o.muxedId ?? null,
+    muxedAddress: o.muxedAddress ?? null,
   }));
 }
 
@@ -72,8 +74,6 @@ const { Operation } = require("@stellar/stellar-sdk");
 const {
   server,
   isAcceptedAsset,
-  CONFIRMATION_THRESHOLD,
-  FINALIZATION_THRESHOLD,
 } = require("../config/stellarConfig");
 const mongoose = require("mongoose");
 const Payment = require("../models/paymentModel");
@@ -88,6 +88,7 @@ const {
   decodeMemoToCanonical,
 } = require("../utils/stellarMemo");
 const { withStellarRetry } = require("../utils/withStellarRetry");
+const muxedAccountService = require("./muxedAccountService");
 const { savePayment } = require("./transactionService");
 const { deriveCorrelationId } = require("../utils/correlationId");
 const lock = require("./distributedLock");
@@ -196,50 +197,40 @@ async function extractValidPayment(tx, walletAddress) {
   // only carries { hash, signatures, max_fee } — it does NOT have memo_type,
   // memo, or operations(). Reading those from inner_transaction always yields
   // undefined / TypeError, so fee-bumped payments were silently dropped.
-  // Fix: always use the top-level `tx` for memo/operations. The inner hash is
-  // preserved separately for traceability when it differs.
   const isFeeBomp = Boolean(tx.inner_transaction);
   const innerHash = isFeeBomp ? tx.inner_transaction.hash : null;
 
-  // Check memo type and handle accordingly
-  const memoType = tx.memo_type || 'none';
-  
-  if (memoType === 'none') {
-    // No memo provided
-    return null;
-  }
-  
-  if (!normalizeMemoType(memoType)) {
-    // MEMO_RETURN — no canonical encoding, so it cannot identify a payment.
-    logger.warn('Transaction has unsupported memo type', {
-      txHash: tx.hash,
-      innerHash,
-      memoType,
-      memo: tx.memo,
-    });
-    return null;
-  }
-
-  // MEMO_ID / MEMO_HASH decode back to the canonical intent memo (#1118).
-  const memo = decodeMemoToCanonical(tx.memo, memoType);
-  if (!memo) {
-    logger.warn('Transaction memo could not be decoded to a payment reference', {
-      txHash: tx.hash,
-      innerHash,
-      memoType,
-    });
-    return null;
+  // #1805 — Memo is optional when the payment targets a student's muxed (M…)
+  // address. Decode the memo when it is present and supported; otherwise leave
+  // it null and let per-operation muxed IDs identify the student.
+  const rawMemoType = tx.memo_type || 'none';
+  let memoType = rawMemoType;
+  let memo = null;
+  if (rawMemoType !== 'none') {
+    if (normalizeMemoType(rawMemoType)) {
+      memo = decodeMemoToCanonical(tx.memo, rawMemoType);
+    } else {
+      logger.warn('Transaction has unsupported memo type', {
+        txHash: tx.hash,
+        innerHash,
+        memoType: rawMemoType,
+        memo: tx.memo,
+      });
+    }
   }
 
   const ops = await fetchAllOperations(tx, "extractValidPayment.operations");
   // #840 — only a successful payment/path-payment operation landing on the
   // school wallet is creditable. detectAsset then enforces the asset/issuer
-  // (#841): a wrong-asset or fake-issuer operation yields null and is rejected.
-  // #1760 — every creditable operation is returned with its opIndex so each one
-  // is recorded as its own payment row.
+  // (#841). #1760 — every creditable operation keeps its opIndex.
+  // #1805 — muxed destinations count as the school wallet and carry to_muxed_id.
   const creditable = ops
     .map((op, i) => ({ op, opIndex: i }))
-    .filter(({ op }) => isCreditableOpType(op.type) && op.to === walletAddress)
+    .filter(
+      ({ op }) =>
+        isCreditableOpType(op.type) &&
+        muxedAccountService.isDestinationForWallet(op, walletAddress),
+    )
     .map(({ op, opIndex }) => {
       const asset = detectAsset(op);
       if (!asset) return null;
@@ -248,13 +239,24 @@ async function extractValidPayment(tx, walletAddress) {
         opIndex,
         amount: normalizeAmount(resolveCreditedAmount(op)),
         asset,
+        muxedId: muxedAccountService.getOpMuxedId(op),
+        muxedAddress: muxedAccountService.getOpMuxedAddress(op),
       };
     })
     .filter(Boolean);
 
   if (!creditable.length) return null;
 
-  return { operations: creditable, memo, memoType, innerHash };
+  // A payment needs an identity: either a decoded memo or at least one muxed ID.
+  const hasMuxedIdentity = creditable.some((entry) => entry.muxedId);
+  if (!memo && !hasMuxedIdentity) return null;
+
+  return {
+    operations: creditable,
+    memo,
+    memoType: memo ? memoType : 'none',
+    innerHash,
+  };
 }
 
 /**
@@ -361,56 +363,41 @@ function validatePaymentWithDynamicFee(schoolId, paymentAmount, baseFee, context
   }
 }
 
-async function getLatestLedgerSequence(label) {
-  const latestLedger = await withStellarRetry(
-    () => server.ledgers().order("desc").limit(1).call(),
-    { label },
-  );
-  return latestLedger.records[0].sequence;
-}
-
-async function checkConfirmationStatus(txLedger) {
-  const latestSequence = await getLatestLedgerSequence(
-    "checkConfirmationStatus",
-  );
-  return latestSequence - txLedger >= CONFIRMATION_THRESHOLD;
+/**
+ * Deterministic finality (#1803): a payment whose transaction is included in
+ * a closed ledger is final. No extra ledger depth is required.
+ */
+function checkConfirmationStatus(txLedger) {
+  return Boolean(txLedger);
 }
 
 /**
- * Determine the next confirmation state for a payment per the finality
- * policy (issue #747). Fetches the latest Horizon ledger sequence, computes
- * the state the ledger depth + suspicion flag implies, then resolves it
- * against the payment's current state via the idempotent/monotonic state
- * machine — re-running this with the same inputs (e.g. a re-poll of the same
- * ledger range) always yields the same result and never regresses a payment.
+ * Determine the next confirmation state for a payment (#747, #1803).
+ *
+ * Stellar SCP gives deterministic finality: a successful transaction in a
+ * closed ledger (`txLedger` known) is CONFIRMED immediately. No Horizon
+ * ledger fetch and no depth counting are needed. The result is resolved with
+ * the idempotent/monotonic state machine so re-polling never regresses a
+ * payment, and `isSuspicious` still short-circuits to FAILED.
  *
  * @param {number|null} txLedger - ledger sequence the tx was included in
  * @param {string} [currentState] - payment's current confirmationState (defaults to 'detected')
  * @param {boolean} [isSuspicious] - fraud/anomaly signal
- * @returns {Promise<{ state: string, changed: boolean, confirmationStatus: string, latestLedgerSequence: number }>}
+ * @returns {Promise<{ state: string, changed: boolean, confirmationStatus: string, latestLedgerSequence: number|null }>}
  */
 async function determineConfirmationState(
   txLedger,
   currentState = CONFIRMATION_STATES.DETECTED,
   isSuspicious = false,
 ) {
-  const latestLedgerSequence = await getLatestLedgerSequence(
-    "determineConfirmationState",
-  );
-  const targetState = computeTargetState({
-    txLedger,
-    latestLedgerSequence,
-    isSuspicious,
-    confirmationThreshold: CONFIRMATION_THRESHOLD,
-    finalizationThreshold: FINALIZATION_THRESHOLD,
-  });
+  const targetState = computeTargetState({ txLedger, isSuspicious });
   const { state, changed } = resolveNextState(currentState, targetState);
 
   return {
     state,
     changed,
     confirmationStatus: deriveLegacyConfirmationStatus(state),
-    latestLedgerSequence,
+    latestLedgerSequence: txLedger || null,
   };
 }
 
@@ -694,7 +681,11 @@ async function verifyTransaction(txHash, walletAddress, schoolId = null) {
   const ops = await fetchAllOperations(tx, "verifyTransaction.operations");
   const creditable = ops
     .map((op, i) => ({ op, opIndex: i }))
-    .filter(({ op }) => isCreditableOpType(op.type) && op.to === walletAddress);
+    .filter(
+      ({ op }) =>
+        isCreditableOpType(op.type) &&
+        muxedAccountService.isDestinationForWallet(op, walletAddress),
+    );
   if (!creditable.length) {
     const err = new Error(
       `No payment operation found targeting the school wallet (${walletAddress})`,
@@ -719,44 +710,46 @@ async function verifyTransaction(txHash, walletAddress, schoolId = null) {
       amount: normalizeAmount(resolveCreditedAmount(op)),
       asset,
       senderAddress: op.from || null,
+      muxedId: muxedAccountService.getOpMuxedId(op),
+      muxedAddress: muxedAccountService.getOpMuxedAddress(op),
     });
   }
 
-  // 3. Check memo type (after destination/asset are validated)
+  // 3. Check memo type (after destination/asset are validated).
+  // #1805 — a muxed destination can identify the student without a memo.
   const memoType = tx.memo_type || 'none';
+  const hasMuxedIdentity = operations.some((o) => o.muxedId);
+  let memo = null;
 
-  if (memoType === 'none') {
-    const err = new Error(
-      "Transaction memo is missing or empty — cannot identify student",
-    );
-    err.code = "MISSING_MEMO";
-    throw err;
-  }
-
-  // MEMO_ID and MEMO_HASH are decoded back to the canonical intent memo (#1118)
-  // so wallets that cannot send free-text memos still match. MEMO_RETURN has no
-  // encoding and stays unsupported.
-  if (!normalizeMemoType(memoType)) {
-    const err = new Error(
-      `Transaction memo type '${memoType}' is not supported. Accepted types: ${SUPPORTED_MEMO_TYPES.join(', ')}.`,
-    );
-    err.code = "UNSUPPORTED_MEMO_TYPE";
-    err.memoType = memoType;
-    throw err;
-  }
-
-  const memo = decodeMemoToCanonical(tx.memo, memoType);
-  if (!memo) {
-    // A non-text memo that fails to decode carries no student identity — it is
-    // an unrecognised value rather than a missing one, so report it as such.
-    if (normalizeMemoType(memoType) !== 'MEMO_TEXT') {
-      const err = new Error(
-        `Transaction memo of type '${memoType}' could not be decoded to a payment reference.`,
-      );
-      err.code = "UNSUPPORTED_MEMO_TYPE";
-      err.memoType = memoType;
-      throw err;
+  if (memoType !== 'none') {
+    if (!normalizeMemoType(memoType)) {
+      if (!hasMuxedIdentity) {
+        const err = new Error(
+          `Transaction memo type '${memoType}' is not supported. Accepted types: ${SUPPORTED_MEMO_TYPES.join(', ')}.`,
+        );
+        err.code = "UNSUPPORTED_MEMO_TYPE";
+        err.memoType = memoType;
+        throw err;
+      }
+    } else {
+      memo = decodeMemoToCanonical(tx.memo, memoType);
+      if (!memo && !hasMuxedIdentity) {
+        if (normalizeMemoType(memoType) !== 'MEMO_TEXT') {
+          const err = new Error(
+            `Transaction memo of type '${memoType}' could not be decoded to a payment reference.`,
+          );
+          err.code = "UNSUPPORTED_MEMO_TYPE";
+          err.memoType = memoType;
+          throw err;
+        }
+        const err = new Error(
+          "Transaction memo is missing or empty — cannot identify student",
+        );
+        err.code = "MISSING_MEMO";
+        throw err;
+      }
     }
+  } else if (!hasMuxedIdentity) {
     const err = new Error(
       "Transaction memo is missing or empty — cannot identify student",
     );
@@ -788,8 +781,17 @@ async function verifyTransaction(txHash, walletAddress, schoolId = null) {
 
   // 6. Look up student to validate fee. School-scope when schoolId is provided so
   //    the same studentId string used across two schools resolves to the correct one.
-  const studentQuery = schoolId ? { schoolId, studentId: memo } : { studentId: memo };
-  const student = await Student.findOne(studentQuery);
+  //    #1805 — when there is no memo, resolve via the first operation's muxed ID.
+  let student = null;
+  if (memo) {
+    const studentQuery = schoolId ? { schoolId, studentId: memo } : { studentId: memo };
+    student = await Student.findOne(studentQuery);
+  } else {
+    const firstMuxedId = operations.find((o) => o.muxedId)?.muxedId;
+    if (firstMuxedId) {
+      student = await muxedAccountService.findStudentByMuxedId(schoolId, firstMuxedId);
+    }
+  }
   const feeAmount = student ? student.feeAmount : null;
 
   // #1973 — fee validation is only meaningful for a single-asset payment. When
@@ -828,7 +830,7 @@ async function verifyTransaction(txHash, walletAddress, schoolId = null) {
     hash: tx.hash,
     innerHash,
     memo: memo,
-    studentId: memo,
+    studentId: student ? student.studentId : memo,
     // #1973 — `amount`/`assetCode` describe the first operation only; callers
     // that persist payments must use `operations` (one row per op). The
     // per-asset aggregate is exposed as `amountByAsset`.
@@ -850,6 +852,8 @@ async function verifyTransaction(txHash, walletAddress, schoolId = null) {
       assetCode: o.assetCode,
       assetType: o.assetType,
       senderAddress: o.senderAddress,
+      muxedId: o.muxedId ?? null,
+      muxedAddress: o.muxedAddress ?? null,
     })),
   };
 }
@@ -909,9 +913,7 @@ async function resolvePaymentReference(schoolId, memo) {
 async function recordIncomingTransaction(tx, school, { source = "unknown" } = {}) {
   const { schoolId, stellarAddress } = school;
 
-  // #1986 — enforce the school's ingest window in every ingestion path (sync,
-  // poller, stream, verify) so a rotated wallet's earlier history is never
-  // credited as fees.
+  // #1986 — enforce the school's ingest window in every ingestion path.
   if (isBeforeIngestStart(tx, school)) {
     logger.debug("Transaction skipped — before ingestStartsAt", {
       txHash: tx.hash,
@@ -932,7 +934,6 @@ async function recordIncomingTransaction(tx, school, { source = "unknown" } = {}
 
   const valid = await extractValidPayment(tx, stellarAddress);
   if (!valid) {
-    // Log if the tx was skipped due to wrong destination
     if (tx.successful) {
       const ops = await fetchAllOperations(tx, "recordIncomingTransaction.destinationCheck")
         .then((records) => ({ records }))
@@ -958,13 +959,12 @@ async function recordIncomingTransaction(tx, school, { source = "unknown" } = {}
     return { outcome: "unmatched", txHash: tx.hash };
   }
 
-  // #1760 — every creditable operation is credited individually, each with its
-  // own opIndex. A shared memo attributes the sum of the operations to the one
-  // student the memo identifies.
   const { operations, memo } = valid;
 
-  // Explicit destination check — defence-in-depth beyond extractValidPayment
-  const wrongDestOp = operations.find((o) => o.payOp.to !== stellarAddress);
+  // Explicit destination check — defence-in-depth beyond extractValidPayment.
+  const wrongDestOp = operations.find(
+    (o) => !muxedAccountService.isDestinationForWallet(o.payOp, stellarAddress),
+  );
   if (wrongDestOp) {
     logger.warn("Transaction skipped — destination mismatch after extraction", {
       txHash: tx.hash,
@@ -980,24 +980,38 @@ async function recordIncomingTransaction(tx, school, { source = "unknown" } = {}
     };
   }
 
-  // Decouple crediting from intent existence (#848): a pending intent is the
-  // preferred path, but if none exists (expired or never created) we fall back
-  // to matching by memo (= studentId) directly.
-  const { intent, student, studentDeleted, targetStudentId } =
-    await resolvePaymentReference(schoolId, memo);
+  // Decouple crediting from intent existence (#848).
+  const memoRef = memo
+    ? await resolvePaymentReference(schoolId, memo)
+    : { intent: null, student: null, studentDeleted: false, targetStudentId: null };
 
-  if (studentDeleted) {
-    logger.warn("Transaction matched a soft-deleted student — recording for manual review", {
-      txHash: tx.hash,
-      schoolId,
-      source,
-      studentId: targetStudentId,
-    });
+  // #1805 — attribute each operation by its own muxed ID first, then fall back
+  // to the transaction memo. A multi-student transaction credits each student.
+  const attributed = [];
+  const unattributed = [];
+  for (const o of operations) {
+    let muxedStudent = null;
+    if (o.muxedId) {
+      muxedStudent = await muxedAccountService.findStudentByMuxedId(schoolId, o.muxedId);
+    }
+    const ctxStudent = muxedStudent || memoRef.student;
+    const ctxStudentDeleted = muxedStudent ? Boolean(muxedStudent.deletedAt) : memoRef.studentDeleted;
+    if (!ctxStudent) {
+      unattributed.push(o);
+    } else {
+      attributed.push({
+        op: o,
+        student: ctxStudent,
+        studentDeleted: ctxStudentDeleted,
+        intent: memoRef.intent,
+        muxedId: o.muxedId || null,
+        muxedAddress: o.muxedAddress || null,
+      });
+    }
   }
 
-  if (!student) {
-    // Issue #1798 — persist every unattributed inflow for the unmatched queue.
-    for (const o of operations) {
+  if (unattributed.length > 0) {
+    for (const o of unattributed) {
       await recordUnmatchedPayment({
         schoolId,
         tx,
@@ -1009,14 +1023,16 @@ async function recordIncomingTransaction(tx, school, { source = "unknown" } = {}
         reason: "student_not_found",
       });
     }
+  }
+  if (attributed.length === 0) {
     return { outcome: "unmatched", txHash: tx.hash };
   }
 
-  // #1760 — validate each operation's amount against its own asset's limits.
-  for (const o of operations) {
+  // Validate each attributed operation's amount against its own asset's limits.
+  for (const { op: o } of attributed) {
     const limitValidation = await validatePaymentAmount(o.amount, {
       schoolId,
-      asset: o.asset?.assetCode, // #1555: detectAsset returns assetCode, not code
+      asset: o.asset?.assetCode,
     });
     if (!limitValidation.valid) {
       return { outcome: "failed", txHash: tx.hash, reason: limitValidation.code };
@@ -1040,170 +1056,224 @@ async function recordIncomingTransaction(tx, school, { source = "unknown" } = {}
     return { outcome: "unmatched", txHash: tx.hash, reason: "MIXED_ASSET_TRANSACTION" };
   }
 
-  // Total credited for this transaction: the sum of all creditable operations.
-  const paymentAmount = parseFloat(
-    operations.reduce((sum, o) => sum + o.amount, 0).toFixed(7),
-  );
-
-  const senderAddress = operations[0].payOp.from || null;
-  const txDate = new Date(tx.created_at);
+  const txDate = tx.created_at ? new Date(tx.created_at) : new Date();
   const txLedger = tx.ledger_attr || tx.ledger || null;
 
-  const collision = await detectMemoCollision(
-    memo,
-    senderAddress,
-    paymentAmount,
-    student.feeAmount,
-    txDate,
-    schoolId,
-  );
-  // #1979 — cross-school memo reuse is a non-excluding hint only; it never
-  // marks the payment suspicious and never contributes a reason string.
-  const crossSchoolCollision = await detectCrossSchoolMemoCollision(
-    memo,
-    schoolId,
-    txDate,
-    senderAddress,
-  );
-  const isSuspicious = collision.suspicious;
-  const suspicionReason = collision.reason || null;
-
-  const confirmation = await determineConfirmationState(
-    txLedger,
-    CONFIRMATION_STATES.DETECTED,
-    isSuspicious,
-  );
-  const isConfirmed = isConfirmedOrAbove(confirmation.state);
-  const confirmationStatus = confirmation.confirmationStatus;
-
-  const studentId = student.studentId;
-  // Fee amount and category come from the intent when one exists; otherwise
-  // fall back to the student's current fee record (intent-decoupled crediting).
-  const feeAmountForRecord = intent ? intent.amount : student.feeAmount;
-  const feeCategory = intent ? intent.feeCategory || null : null;
-
-  // Issue #1026 — the balance write below is a non-atomic read-aggregate-then-
-  // absolute-write. It races against another sync pass touching the same
-  // student, and against verifyPayment's equivalent section, unless both hold
-  // this shared per-student lock around it.
-  const studentLockKey = lock.studentBalanceLockKey(schoolId, studentId);
-  const studentLockInfo = await lock.acquire(studentLockKey, STUDENT_BALANCE_LOCK_TTL_MS);
-  if (!studentLockInfo) {
-    // A concurrent verify/sync is updating this student's balance right now.
-    // Skip this transaction for this pass — it will be picked up on the next
-    // sync run once the in-flight update releases the lock.
-    return {
-      outcome: "failed",
-      txHash: tx.hash,
-      reason: "STUDENT_BALANCE_LOCK_CONTENDED",
-    };
-  }
-  const studentLockToken = studentLockInfo.token;
-
-  // Per-payment cumulative totals for the payment record's UI fields only.
-  // Student balance is written by updateStudentBalance inside the session
-  // below — NOT by this aggregation (fix #1751).
-  const previousPayments = await Payment.aggregate([
-    { $match: { schoolId, studentId, status: "SUCCESS", isSuspicious: false, deletedAt: null } },
-    { $group: { _id: null, total: { $sum: "$amount" } } },
-  ]);
-  const previousTotal = previousPayments.length ? previousPayments[0].total : 0;
-  const cumulativeTotal = parseFloat((previousTotal + paymentAmount).toFixed(7));
-
-  // Partial payments are accepted in the sync path — cumulative total determines status.
-  // Classification is delegated to the canonical classifyFeePayment helper (#1766)
-  // so the sync path, verify path and updateStudentBalance cannot diverge on the
-  // vocabulary used for a cumulative total below the fee.
-  const cumulativeClassification = classifyFeePayment(cumulativeTotal, student.feeAmount);
-  const cumulativeStatus = cumulativeClassification.status;
-  const excessAmount = cumulativeClassification.excessAmount;
-
-  let session;
-  try {
-    session = await mongoose.connection.startSession();
-    await session.withTransaction(async () => {
-      // #1760 — one payment row per (schoolId, txHash, opIndex).
-      for (const o of operations) {
-        await savePayment(
-          {
-            schoolId,
-            studentId,
-            txHash: tx.hash,
-            opIndex: o.opIndex,
-            correlationId: deriveCorrelationId(tx.hash),
-            amount: o.amount,
-            feeAmount: feeAmountForRecord,
-            feeCategory,
-            feeValidationStatus: cumulativeStatus,
-            excessAmount,
-            status: "SUCCESS",
-            memo,
-            senderAddress: o.payOp.from || null,
-            isSuspicious,
-            suspicionReason,
-            ledger: txLedger,
-            ledgerSequence: txLedger,
-            confirmationStatus,
-            confirmationState: confirmation.state,
-            confirmedAt: txDate,
-            studentDeleted,
-          },
-          { session },
-        );
-      }
-
-      // Fix #1751: delegate all student balance writes to the canonical
-      // updateStudentBalance function so sync never diverges from verify/poller.
-      if (isConfirmed && !isSuspicious && !studentDeleted) {
-        await updateStudentBalance(schoolId, studentId, { session });
-      }
-
-      if (intent) {
-        await PaymentIntent.findOneAndUpdate(
-          { _id: intent._id, schoolId },
-          { status: "completed" },
-          { session },
-        );
-      }
-    });
-  } catch (saveErr) {
-    if (saveErr.code === "DUPLICATE_TX") {
-      // Another concurrent path (poller or verify) already recorded this tx.
-      // Treat as already-processed rather than an error.
-      if (intent) {
-        await PaymentIntent.findOneAndUpdate(
-          { _id: intent._id, schoolId },
-          { status: "completed" },
-        );
-      }
-      return { outcome: "already_processed", txHash: tx.hash };
+  // Group operations by student so each student gets their own payments and
+  // balance update. Most transactions have one group.
+  const groups = new Map();
+  for (const ctx of attributed) {
+    const key = String(ctx.student.studentId);
+    if (!groups.has(key)) {
+      groups.set(key, {
+        student: ctx.student,
+        studentDeleted: ctx.studentDeleted,
+        intent: ctx.intent,
+        ops: [],
+      });
     }
-    throw saveErr;
-  } finally {
-    if (session) await session.endSession();
-    await lock.release(studentLockKey, studentLockToken);
+    groups.get(key).ops.push(ctx.op);
   }
+
+  const studentIds = [...groups.keys()].sort();
+  const acquiredLocks = [];
+  try {
+    for (const sid of studentIds) {
+      const key = lock.studentBalanceLockKey(schoolId, sid);
+      const info = await lock.acquire(key, STUDENT_BALANCE_LOCK_TTL_MS);
+      if (!info) {
+        for (const acquired of acquiredLocks) {
+          await lock.release(acquired.key, acquired.token);
+        }
+        return {
+          outcome: "failed",
+          txHash: tx.hash,
+          reason: "STUDENT_BALANCE_LOCK_CONTENDED",
+        };
+      }
+      acquiredLocks.push({ key, token: info.token });
+    }
+
+    // Compute per-group credit, suspicion and classification data before the
+    // DB session so rate lookups/Payment aggregates are not inside the txn.
+    const groupData = [];
+    const feeQuoteService = require("./feeQuoteService");
+    for (const [sid, group] of groups.entries()) {
+      const ops = group.ops;
+      const paymentAmount = parseFloat(
+        ops.reduce((sum, o) => sum + o.amount, 0).toFixed(7),
+      );
+      const senderAddress = ops[0].payOp.from || null;
+
+      const collision = memo
+        ? await detectMemoCollision(
+            memo,
+            senderAddress,
+            paymentAmount,
+            group.student.feeAmount,
+            txDate,
+            schoolId,
+          )
+        : { suspicious: false, reason: null, policy: "flag", riskFactor: false };
+      const isSuspicious = collision.suspicious;
+      const suspicionReason = collision.reason || null;
+
+      const confirmation = await determineConfirmationState(
+        txLedger,
+        CONFIRMATION_STATES.DETECTED,
+        isSuspicious,
+      );
+      const isConfirmed = isConfirmedOrAbove(confirmation.state);
+      const feeAmountForRecord = group.intent ? group.intent.amount : group.student.feeAmount;
+      const feeCategory = group.intent ? group.intent.feeCategory || null : null;
+      const feeCurrency =
+        group.intent?.feeCurrency || group.student.feeCurrency || school.feeCurrency || null;
+
+      const creditsByOp = new Map();
+      for (const o of ops) {
+        creditsByOp.set(
+          o.opIndex,
+          feeCurrency
+            ? await feeQuoteService.resolvePaymentCredit({
+                assetCode: o.asset.assetCode,
+                amount: o.amount,
+                feeCurrency,
+                intent: group.intent,
+                now: txDate,
+              })
+            : null,
+        );
+      }
+
+      const previousPayments = await Payment.aggregate([
+        { $match: { schoolId, studentId: sid, status: "SUCCESS", isSuspicious: false, deletedAt: null } },
+        { $group: { _id: null, total: { $sum: "$amount" } } },
+      ]);
+      const previousTotal = previousPayments.length ? previousPayments[0].total : 0;
+      const cumulativeTotal = parseFloat((previousTotal + paymentAmount).toFixed(7));
+      const cumulativeClassification = classifyFeePayment(cumulativeTotal, group.student.feeAmount);
+
+      groupData.push({
+        sid,
+        group,
+        ops,
+        paymentAmount,
+        senderAddress,
+        isSuspicious,
+        suspicionReason,
+        confirmation,
+        isConfirmed,
+        feeAmountForRecord,
+        feeCategory,
+        feeCurrency,
+        creditsByOp,
+        cumulativeStatus: cumulativeClassification.status,
+        excessAmount: cumulativeClassification.excessAmount,
+      });
+    }
+
+    let session;
+    try {
+      session = await mongoose.connection.startSession();
+      await session.withTransaction(async () => {
+        for (const gd of groupData) {
+          for (const o of gd.ops) {
+            const credit = gd.creditsByOp.get(o.opIndex);
+            await savePayment(
+              {
+                schoolId,
+                studentId: gd.sid,
+                txHash: tx.hash,
+                opIndex: o.opIndex,
+                correlationId: deriveCorrelationId(tx.hash),
+                amount: o.amount,
+                assetCode: o.asset?.assetCode || null,
+                assetType: o.asset?.assetType || null,
+                feeAmount: gd.feeAmountForRecord,
+                feeCategory: gd.feeCategory,
+                feeCurrency: gd.feeCurrency,
+                creditedAmount: credit ? credit.creditedAmount : null,
+                creditedFiatAmount: credit ? credit.creditedFiatAmount : null,
+                exchangeRate: credit ? credit.exchangeRate : null,
+                rateSource: credit ? credit.rateSource : null,
+                rateLocked: credit ? credit.rateLocked : false,
+                quoteExpiresAt: credit ? credit.quoteExpiresAt : null,
+                feeValidationStatus: gd.cumulativeStatus,
+                excessAmount: gd.excessAmount,
+                status: "SUCCESS",
+                memo: memo || null,
+                senderAddress: o.payOp.from || null,
+                muxedId: o.muxedId || null,
+                muxedAddress: o.muxedAddress || null,
+                isSuspicious: gd.isSuspicious,
+                suspicionReason: gd.suspicionReason,
+                ledger: txLedger,
+                ledgerSequence: txLedger,
+                confirmationStatus: gd.confirmation.confirmationStatus,
+                confirmationState: gd.confirmation.state,
+                confirmedAt: txDate,
+                studentDeleted: gd.group.studentDeleted,
+              },
+              { session },
+            );
+          }
+
+          if (gd.isConfirmed && !gd.isSuspicious && !gd.group.studentDeleted) {
+            await updateStudentBalance(schoolId, gd.sid, { session });
+          }
+        }
+
+        if (memoRef.intent) {
+          await PaymentIntent.findOneAndUpdate(
+            { _id: memoRef.intent._id, schoolId },
+            { status: "completed" },
+            { session },
+          );
+        }
+      });
+    } catch (saveErr) {
+      if (saveErr.code === "DUPLICATE_TX") {
+        if (memoRef.intent) {
+          await PaymentIntent.findOneAndUpdate(
+            { _id: memoRef.intent._id, schoolId },
+            { status: "completed" },
+          );
+        }
+        return { outcome: "already_processed", txHash: tx.hash };
+      }
+      throw saveErr;
+    } finally {
+      if (session) await session.endSession();
+    }
+  } finally {
+    for (const acquired of acquiredLocks) {
+      await lock.release(acquired.key, acquired.token);
+    }
+  }
+
+  const firstGroup = groupData[0];
+  const totalAmount = parseFloat(
+    groupData.reduce((sum, gd) => sum + gd.paymentAmount, 0).toFixed(7),
+  );
 
   logger.info("Transaction recorded", {
     txHash: tx.hash,
     schoolId,
-    studentId,
+    studentId: firstGroup.sid,
     source,
     operationCount: operations.length,
-    amount: paymentAmount,
-    feeValidationStatus: cumulativeStatus,
-    isSuspicious,
-    confirmationStatus,
-    confirmationState: confirmation.state,
-    intentMatched: Boolean(intent),
-    crossSchoolMemoHint: crossSchoolCollision.hint || null,
+    amount: totalAmount,
+    isSuspicious: firstGroup.isSuspicious,
+    confirmationStatus: firstGroup.confirmation.confirmationStatus,
+    confirmationState: firstGroup.confirmation.state,
+    intentMatched: Boolean(memoRef.intent),
   });
 
   return {
     outcome: "recorded",
     txHash: tx.hash,
-    studentId,
-    amount: paymentAmount,
+    studentId: firstGroup.sid,
+    amount: totalAmount,
     operationCount: operations.length,
   };
 }
@@ -1251,6 +1321,20 @@ async function syncPaymentsForSchool(school) {
     for (const tx of page.records) {
       summary.found++;
 
+      // #1806 — record claimable balances created/claimed in this tx.
+      try {
+        const claimableBalanceService = require("./claimableBalanceService");
+        await claimableBalanceService.handleTransaction(tx, school, {
+          source: "syncPaymentsForSchool",
+        });
+      } catch (cbErr) {
+        logger.warn("Claimable balance handling failed during sync", {
+          schoolId,
+          txHash: tx.hash,
+          error: cbErr.message,
+        });
+      }
+
       const result = await recordIncomingTransaction(tx, school, {
         source: "syncPaymentsForSchool",
       });
@@ -1290,66 +1374,42 @@ async function syncPaymentsForSchool(school) {
     }
   }
 
+  // #1806 — discover claimable balances for the school wallet. A Horizon
+  // failure here must not discard the payment sync summary.
+  try {
+    const claimableBalanceService = require("./claimableBalanceService");
+    await claimableBalanceService.discoverForSchool(school, {
+      source: "syncPaymentsForSchool",
+    });
+  } catch (cbErr) {
+    logger.warn("Claimable balance discovery failed during sync", {
+      schoolId,
+      error: cbErr.message,
+    });
+  }
+
   return summary;
 }
 
 /**
- * Re-check all non-terminal payments for a school and advance each one
- * (detected/pending -> confirmed -> finalized) per the finality policy
- * (issue #747). Safe to call repeatedly/concurrently for the same school:
- * `determineConfirmationState` is idempotent, so a re-run over an unchanged
- * ledger range leaves already-resolved payments untouched.
+ * Documented no-op finalizer (#1803).
  *
- * Falls back to the legacy `confirmationStatus` field for payments written
- * before `confirmationState` existed, so older pending records keep getting
- * swept without a separate migration step.
+ * Stellar SCP finality is deterministic, so payments are credited, receipted
+ * and reported in the same processing step that detects them. There is no
+ * pending/finalized ledger-depth pass left to run. The function is kept as an
+ * exported no-op so existing callers and schedulers continue to work without
+ * a separate migration.
  *
- * @param {string} schoolId
+ * @param {string} [schoolId]
+ * @returns {Promise<{ processed: number, noop: true, reason: string }>}
  */
 async function finalizeConfirmedPayments(schoolId) {
-  const pending = await Payment.find({
-    schoolId,
-    isSuspicious: false,
-    $or: [
-      { confirmationState: { $in: [CONFIRMATION_STATES.DETECTED, CONFIRMATION_STATES.PENDING, CONFIRMATION_STATES.CONFIRMED] } },
-      { confirmationState: { $exists: false }, confirmationStatus: "pending_confirmation" },
-    ],
-  });
-
-  for (const payment of pending) {
-    const txLedger = payment.ledgerSequence || payment.ledger;
-    if (!txLedger) continue;
-
-    const currentState = payment.confirmationState || CONFIRMATION_STATES.DETECTED;
-    const { state: nextState, changed } = await determineConfirmationState(
-      txLedger,
-      currentState,
-      payment.isSuspicious,
-    );
-    if (!changed) continue;
-
-    if (typeof Payment.findByIdAndUpdate === "function") {
-      await Payment.findOneAndUpdate({ _id: payment._id, schoolId }, {
-        confirmationState: nextState,
-        confirmationStatus: deriveLegacyConfirmationStatus(nextState),
-      });
-    }
-
-    if (!isConfirmedOrAbove(nextState)) continue;
-
-    const student = await Student.findOne({
-      schoolId,
-      studentId: payment.studentId,
-    });
-    if (!student) continue;
-
-    // Fix #1751: delegate the balance write to the single canonical function.
-    // The old inline aggregation used confirmationStatus:'confirmed' which
-    // diverges from updateStudentBalance's status:'SUCCESS' filter — and it
-    // omitted creditAdjustments.  Calling updateStudentBalance here makes
-    // finalizeConfirmedPayments consistent with every other pipeline.
-    await updateStudentBalance(schoolId, payment.studentId, {});
-  }
+  return {
+    processed: 0,
+    noop: true,
+    reason: "deterministic_finality",
+    schoolId: schoolId || null,
+  };
 }
 
 /**

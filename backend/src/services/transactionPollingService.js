@@ -327,6 +327,19 @@ async function processTransaction(tx, school, fencingToken) {
   // Funnel: transaction received by the poller
   _incFunnel('received', schoolId);
 
+  // #1806 — handle create_claimable_balance / claim_claimable_balance ops
+  // before payment extraction (which ignores non-payment transactions).
+  try {
+    const claimableBalanceService = require('./claimableBalanceService');
+    await claimableBalanceService.handleTransaction(tx, school, { source: 'poller' });
+  } catch (cbErr) {
+    logger.warn('Poller: claimable balance handling failed', {
+      schoolId,
+      txHash: tx.hash,
+      error: cbErr.message,
+    });
+  }
+
   // Extract and validate payment
   const valid = await extractValidPayment(tx, stellarAddress);
   if (!valid) {

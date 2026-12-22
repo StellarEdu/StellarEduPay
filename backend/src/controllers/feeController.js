@@ -6,11 +6,21 @@ const School = require('../models/schoolModel');
 const { get, set, del, KEYS, TTL } = require('../cache');
 const { logAudit } = require('../services/auditService');
 const logger = require('../utils/logger');
+const { isValidFeeCurrency } = require('../services/feeQuoteService');
 
 const DEFAULT_FEE_CURRENCY = 'XLM';
 
 async function resolveFeeCurrency(schoolId, requested) {
-  if (requested) return String(requested).toUpperCase();
+  if (requested) {
+    const code = String(requested).trim().toUpperCase();
+    if (!isValidFeeCurrency(code)) {
+      throw Object.assign(
+        new Error(`Invalid feeCurrency '${requested}'. Use XLM, USDC or an ISO-4217 code.`),
+        { code: 'INVALID_FEE_CURRENCY', status: 400 }
+      );
+    }
+    return code;
+  }
   const school = await School.findOne({ schoolId }).select('feeCurrency').lean();
   return (school && school.feeCurrency) || DEFAULT_FEE_CURRENCY;
 }

@@ -190,35 +190,28 @@ Admin creates fee  →  Admin registers student  →  Parent gets instructions
 
 ## Payment Confirmation State Machine
 
-Implemented in [`backend/src/services/paymentConfirmationStateMachine.js`](../backend/src/services/paymentConfirmationStateMachine.js) (issue #747). Payments move through five ranked states derived from Stellar ledger depth; transitions are monotonic (never regress) and idempotent under re-polling.
+Implemented in [`backend/src/services/paymentConfirmationStateMachine.js`](../backend/src/services/paymentConfirmationStateMachine.js) (issues #747, #1803). Stellar SCP gives deterministic finality, so a successful transaction in a closed ledger is final immediately; transitions remain monotonic (never regress) and idempotent under re-polling.
 
 ```mermaid
 stateDiagram-v2
     [*] --> detected
 
-    detected --> pending: 1..(CONFIRMATION_THRESHOLD-1) ledgers closed
-    detected --> confirmed: depth >= CONFIRMATION_THRESHOLD (fast-forward)
-    detected --> finalized: depth >= FINALIZATION_THRESHOLD (fast-forward)
+    detected --> confirmed: closed-ledger tx (SCP deterministic finality)
     detected --> failed: flagged suspicious
 
-    pending --> confirmed: depth >= CONFIRMATION_THRESHOLD
-    pending --> finalized: depth >= FINALIZATION_THRESHOLD (fast-forward)
-    pending --> failed: flagged suspicious
-
-    confirmed --> finalized: depth >= FINALIZATION_THRESHOLD
     confirmed --> failed: flagged suspicious
+    confirmed --> [*]
 
     finalized --> [*]
     failed --> [*]
 ```
 
-- **detected** — tx observed on Horizon, 0 ledgers closed since. Earliest possible state.
-- **pending** — awaiting enough ledger depth to be safe against a typical Horizon failover/replay.
-- **confirmed** — safe to treat as real money for balance/UI purposes.
-- **finalized** — practically irreversible; terminal.
+- **detected** — tx observed but its closed-ledger sequence is not known yet (transient).
+- **confirmed** — in a successful, closed ledger; safe to credit, receipt and report immediately.
 - **failed** — memo collision, fraud signal, or other invalid-payment escape; terminal, reachable from any non-terminal state.
+- **pending** / **finalized** — legacy states kept only for existing persisted rows; new computations never target them.
 
-Forward jumps that skip intermediate states are allowed (e.g. a payment first observed already past `CONFIRMATION_THRESHOLD` goes straight from `detected` to `confirmed`). `finalized` and `failed` have no outgoing transitions, and re-computing a target state that doesn't outrank the current state is a no-op — see `resolveNextState()` and the transition table (`CONFIRMATION_STATE_TRANSITIONS`) for the enforced source of truth.
+Re-computing a target state that doesn't outrank the current state is a no-op — see `resolveNextState()` and the transition table (`CONFIRMATION_STATE_TRANSITIONS`) for the enforced source of truth.
 
 ---
 
@@ -237,7 +230,7 @@ The core blockchain integration layer. All Horizon API calls go through here.
 | `detectMemoCollision(...)` | Flags if the same memo was used by a different sender within 24h |
 | `detectAbnormalPatterns(...)` | Flags velocity abuse (>3 txs in 10 min) and unusual amounts |
 | `checkConfirmationStatus(txLedger)` | Compares tx ledger against latest ledger sequence |
-| `finalizeConfirmedPayments(schoolId)` | Promotes `pending_confirmation` payments once threshold is met |
+| `finalizeConfirmedPayments(schoolId)` | Documented no-op after #1803 (deterministic finality) |
 | `recordPayment(data)` | Persists a payment, enforces uniqueness on `txHash` |
 
 All Horizon calls are wrapped in `withStellarRetry` (exponential backoff, retries on 429/5xx/network errors).

@@ -771,7 +771,7 @@ cd backend
 npm test
 
 # Run specific test file
-npm test -- tests/verify_fee_validation.js
+npm test -- backend/tests/studentFeeValidation.test.js
 
 # Run with coverage
 npm test -- --coverage

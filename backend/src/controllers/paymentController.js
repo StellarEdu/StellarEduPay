@@ -24,6 +24,8 @@ const { validateTransactionHash } = require('../utils/hashValidator');
 const { getPaymentLimits, validatePaymentAmount } = require('../utils/paymentLimits');
 const { SUPPORTED_MEMO_TYPES } = require('../utils/stellarMemo');
 const { convertToLocalCurrency } = require('../services/currencyConversionService');
+const feeQuoteService = require('../services/feeQuoteService');
+const muxedAccountService = require('../services/muxedAccountService');
 const { withStellarRetry } = require('../utils/withStellarRetry');
 const { makePaymentAuditLogger } = require('../utils/paymentAuditLogger');
 const lock = require('../services/distributedLock');
@@ -53,6 +55,15 @@ function toMoneyNumber(value) {
 // TTL for the per-school distributed verify lock.  Verify is a fast Horizon
 // round-trip; 30 s is more than enough while still auto-expiring on crash.
 const VERIFY_LOCK_TTL_MS = parseInt(process.env.VERIFY_LOCK_TTL_MS || '30000', 10);
+
+/**
+ * Generate a canonical intent memo: 8 uppercase hex characters (4 random
+ * bytes). Matches utils/stellarMemo.js's CANONICAL_MEMO_RE so text, id and
+ * hash memo encodings all decode back to the same reference.
+ */
+function generateIntentMemo() {
+  return crypto.randomBytes(4).toString('hex').toUpperCase();
+}
 
 // TTL for the per-student balance lock (#1026). Guards the read-aggregate-then-write
 // sequence that computes cumulativeTotal and writes it as an absolute Student.$set,
@@ -211,11 +222,29 @@ async function getPaymentInstructions(req, res, next) {
       ? student.fees.map((f) => ({ category: f.category, amount: f.amount, paid: f.paid, totalPaid: f.totalPaid || 0, remainingBalance: computeRemainingBalance(f) }))
       : [];
 
+    // #1805 — prefer the student's muxed (M…) destination so the payment is
+    // attributed without relying on a memo. Memo matching stays as fallback.
+    const muxed = muxedAccountService.deriveStudentMuxedAddress(
+      req.school.stellarAddress,
+      req.schoolId,
+      student.studentId || req.params.studentId,
+    );
+
     const response = {
       walletAddress: req.school.stellarAddress,
+      muxedAddress: muxed.muxedAddress,
+      muxedId: muxed.muxedId,
+      destination: muxed.muxedAddress || req.school.stellarAddress,
       memo: student.studentId || req.params.studentId,
       maskedName: maskStudentName(student),
-      acceptedAssets: Object.values(ACCEPTED_ASSETS).map((a) => ({ code: a.code, type: a.type, displayName: a.displayName, issuer: a.issuer ?? null })),
+      acceptedAssets: Object.values(ACCEPTED_ASSETS).map((a) => ({
+        code: a.code,
+        type: a.type,
+        displayName: a.displayName,
+        issuer: a.issuer ?? null,
+        destination: muxed.muxedAddress || req.school.stellarAddress,
+        muxedAddress: muxed.muxedAddress,
+      })),
       paymentLimits: { min: limits.min, max: limits.max },
       minAmount: limits.min,
       maxAmount: limits.max,
@@ -273,6 +302,26 @@ async function createPaymentIntent(req, res, next) {
 
     const feeCurrency = student.feeCurrency || req.school.feeCurrency || 'XLM';
 
+    // #1804 — lock a quote per accepted asset for this intent. A price-feed
+    // failure must not block intent creation; the payment will simply be
+    // credited at the receipt-time rate.
+    let quotes = [];
+    let quoteExpiresAt = null;
+    try {
+      const built = await feeQuoteService.buildIntentQuotes({
+        feeAmount,
+        feeCurrency,
+        assets: feeQuoteService.quoteAssetsForSchool(req.school),
+      });
+      quotes = built.quotes;
+      quoteExpiresAt = built.quoteExpiresAt;
+    } catch (quoteErr) {
+      logger.warn('[PaymentController] could not lock fee quotes', {
+        schoolId,
+        error: quoteErr.message,
+      });
+    }
+
     // #1978 — one memo scheme: a 10-char base32 code derived from the intent
     // _id. Retry on the (schoolId, memo) unique index instead of returning 409.
     let intent = null;
@@ -286,6 +335,8 @@ async function createPaymentIntent(req, res, next) {
           amount: feeAmount,
           feeCurrency,
           feeCategory: feeCategory || null,
+          quotes,
+          quoteExpiresAt,
           memo,
           status: 'pending',
           expiresAt: new Date(Date.now() + ttlMs),
@@ -312,6 +363,8 @@ async function createPaymentIntent(req, res, next) {
       // to ensure the submission is matched to the correct PENDING record
       intentId: intent._id.toString(),
       feeCurrency,
+      quotes,
+      quoteExpiresAt,
       categoryInfo,
     });
   } catch (err) {
@@ -711,6 +764,17 @@ async function verifyPayment(req, res, next) {
         : [result];
       const feeCurrency = studentObj.feeCurrency || req.school.feeCurrency || 'XLM';
 
+      // #1805 — resolve each operation's student: muxed destination first,
+      // falling back to the memo-resolved student.
+      const opStudents = [];
+      for (const op of operations) {
+        let opStudent = null;
+        if (op.muxedId) {
+          opStudent = await muxedAccountService.findStudentByMuxedId(schoolId, op.muxedId);
+        }
+        opStudents.push(opStudent || studentObj);
+      }
+
       // Intents are a UX convenience; an expired intent must not block crediting (#848).
       // Mark it expired for bookkeeping but continue to record the payment.
       const intent = await PaymentIntent.findOne({ memo: result.memo, schoolId });
@@ -769,17 +833,23 @@ async function verifyPayment(req, res, next) {
         ]);
         const prevTotal = prevAgg.length ? decimalFromMongo(prevAgg[0].total) : toMoney(0);
 
-        // #1974 — credit each operation in the fee currency. When the operation's
-        // asset already matches the fee currency, creditedAmount === amount. When
-        // it differs, use the rate snapshot captured at verification time; if no
-        // rate is available the operation is not credited (policy: reject).
-        const creditedAmounts = operations.map((op) => {
-          const opAsset = op.assetCode || 'XLM';
-          if (opAsset === feeCurrency) return toMoney(op.amount);
-          const rate = op.fiatSnapshot?.rate;
-          if (!rate || !Number.isFinite(Number(rate))) return null;
-          return toMoney(op.amount).times(toMoney(rate));
-        });
+        // #1974/#1804 — credit each operation in the fee currency. Inside the
+        // intent's quote window the locked quote rate is used; after expiry (or
+        // with no quote) the receipt-time rate is used. No rate => not credited.
+        const creditResolutions = [];
+        for (const op of operations) {
+          const resolution = await feeQuoteService.resolvePaymentCredit({
+            assetCode: op.assetCode || 'XLM',
+            amount: op.amount,
+            feeCurrency,
+            intent,
+            now: new Date(),
+          });
+          creditResolutions.push(resolution);
+        }
+        const creditedAmounts = creditResolutions.map((resolution) =>
+          resolution.creditedAmount === null ? null : toMoney(resolution.creditedAmount)
+        );
 
         const totalCreditedThisTx = creditedAmounts.reduce(
           (sum, c) => (c === null ? sum : sum.plus(c)),
@@ -804,16 +874,24 @@ async function verifyPayment(req, res, next) {
         for (let i = 0; i < operations.length; i += 1) {
           const op = operations[i];
           const credited = creditedAmounts[i];
+          const creditResolution = creditResolutions[i] || {};
           try {
             const recorded = await recordPayment({
               schoolId,
-              studentId: studentStrId,
+              studentId: (opStudents[i] && opStudents[i].studentId) || studentStrId,
               txHash: result.hash,
               opIndex: op.opIndex !== undefined ? op.opIndex : i,
               amount: op.amount,
+              muxedId: op.muxedId || null,
+              muxedAddress: op.muxedAddress || null,
               assetCode: op.assetCode || 'XLM',
               assetType: op.assetType,
               creditedAmount: credited === null ? null : toMoneyNumber(credited),
+              creditedFiatAmount: creditResolution.creditedFiatAmount ?? null,
+              exchangeRate: creditResolution.exchangeRate ?? null,
+              rateSource: creditResolution.rateSource ?? null,
+              rateLocked: creditResolution.rateLocked ?? false,
+              quoteExpiresAt: creditResolution.quoteExpiresAt ?? null,
               feeCurrency,
               feeAmount: op.feeAmount || studentObj.feeAmount,
               feeValidationStatus,
@@ -849,7 +927,13 @@ async function verifyPayment(req, res, next) {
         // This ensures verifyPayment, submitTransaction, and syncPaymentsForSchool
         // all use the same balance computation logic.
         const { updateStudentBalance } = require('../utils/studentBalanceUpdater');
-        await updateStudentBalance(schoolId, studentStrId, {});
+        const balanceStudentIds = new Set([studentStrId]);
+        for (const opStudent of opStudents) {
+          if (opStudent && opStudent.studentId) balanceStudentIds.add(opStudent.studentId);
+        }
+        for (const balanceStudentId of balanceStudentIds) {
+          await updateStudentBalance(schoolId, balanceStudentId, {});
+        }
       } finally {
         await lock.release(studentLockKey, studentLockToken);
       }

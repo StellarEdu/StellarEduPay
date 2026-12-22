@@ -22,6 +22,8 @@ const { updateStudentBalance } = require('../utils/studentBalanceUpdater');
 const lock = require('./distributedLock');
 const { deriveCorrelationId } = require('../utils/correlationId');
 const { isBeforeIngestStart } = require('../utils/ingestWindow');
+const feeQuoteService = require('./feeQuoteService');
+const muxedAccountService = require('./muxedAccountService');
 const logger = require('../utils/logger').child('PaymentIngestion');
 
 const STUDENT_BALANCE_LOCK_TTL_MS = parseInt(process.env.STUDENT_BALANCE_LOCK_TTL_MS || '15000', 10);
@@ -106,7 +108,7 @@ async function resolveReference(schoolId, memo) {
 
 /**
  * Asset actually delivered to the destination of an operation. Handles both
- * raw Horizon operations (asset_*/destination_asset_*, native => XLM) and the
+ * raw Horizon operations (asset_* / destination_asset_*, native => XLM) and the
  * normalised operations produced by stellarService.verifyTransaction
  * ({ assetCode, assetType }).
  */
@@ -165,7 +167,14 @@ function unwrapOperation(entry) {
 function isCreditableOperation(op, school) {
   if (!op) return false;
   if (op.type && !CREDITABLE_OP_TYPES.has(op.type)) return false;
-  if (school && school.stellarAddress && op.to && op.to !== school.stellarAddress) return false;
+  if (
+    school &&
+    school.stellarAddress &&
+    op.to &&
+    !muxedAccountService.isDestinationForWallet(op, school.stellarAddress)
+  ) {
+    return false;
+  }
 
   const { assetCode } = resolveDeliveredAsset(op);
   if (assetCode && !CREDITABLE_ASSETS.has(assetCode)) return false;
@@ -308,17 +317,9 @@ async function recordTransaction(tx, school, { source = 'unknown' } = {}) {
   }
 
   const memo = extractMemo(tx);
-  const { student, intent, studentDeleted } = await resolveReference(schoolId, memo);
-
-  if (!student) {
-    logger.warn('paymentIngestion: student not found', {
-      source,
-      schoolId,
-      txHash,
-      memo,
-    });
-    return skippedResult(null, 'student_not_found');
-  }
+  const memoRef = memo
+    ? await resolveReference(schoolId, memo)
+    : { student: null, intent: null, lateIntent: false, studentDeleted: false };
 
   const operations = await fetchEmbeddedOrRemoteOperations(tx);
   const creditableOps = operations
@@ -331,122 +332,211 @@ async function recordTransaction(tx, school, { source = 'unknown' } = {}) {
       schoolId,
       txHash,
     });
-    return skippedResult(student, 'no_creditable_operations');
+    return skippedResult(memoRef.student, 'no_creditable_operations');
   }
 
-  const feeCurrency = resolveFeeCurrency(school, student, intent);
-  const feeAmount = intent && typeof intent.amount === 'number' ? intent.amount : student.feeAmount ?? null;
-  const feeCategory = intent?.feeCategory || null;
+  // #1805 — attribute each operation by its muxed ID first, then memo fallback.
+  const attributed = [];
+  for (const { op, index } of creditableOps) {
+    const muxedId = muxedAccountService.getOpMuxedId(op);
+    let muxedStudent = null;
+    if (muxedId) {
+      muxedStudent = await muxedAccountService.findStudentByMuxedId(schoolId, muxedId);
+    }
+    const student = muxedStudent || memoRef.student;
+    if (!student) continue;
+    attributed.push({
+      op,
+      index,
+      opIndex: op.opIndex ?? index,
+      student,
+      studentDeleted: muxedStudent ? Boolean(muxedStudent.deletedAt) : memoRef.studentDeleted,
+      muxedId,
+      muxedAddress: muxedAccountService.getOpMuxedAddress(op),
+    });
+  }
+
+  if (attributed.length === 0) {
+    logger.warn('paymentIngestion: student not found', {
+      source,
+      schoolId,
+      txHash,
+      memo,
+    });
+    return skippedResult(null, 'student_not_found');
+  }
+
+  const intent = memoRef.intent;
   const txDate = tx.created_at ? new Date(tx.created_at) : tx.date ? new Date(tx.date) : new Date();
   const txLedger = tx.ledger_attr ?? tx.ledger ?? null;
 
-  const studentLockKey = lock.studentBalanceLockKey(schoolId, student.studentId);
-  const lockInfo = await lock.acquire(studentLockKey, STUDENT_BALANCE_LOCK_TTL_MS);
-  if (!lockInfo) {
-    logger.info('paymentIngestion: student balance lock contended', { source, schoolId, txHash });
-    return skippedResult(student, 'lock_contended');
+  // Group by student so multi-student muxed transactions credit each student.
+  const groups = new Map();
+  for (const entry of attributed) {
+    const key = String(entry.student.studentId);
+    if (!groups.has(key)) {
+      groups.set(key, {
+        student: entry.student,
+        studentDeleted: entry.studentDeleted,
+        ops: [],
+      });
+    }
+    groups.get(key).ops.push(entry);
   }
 
-  const session = await mongoose.startSession();
-  const createdPayments = [];
-  let updatedStudent = student;
-
-  try {
-    await session.withTransaction(async () => {
-      // Lazy-require: transactionService requires this module at load time.
-      const { savePayment } = require('./transactionService');
-
-      for (const { op, index } of creditableOps) {
-        const opIndex = op.opIndex ?? index;
-        const amount = Number(resolveCreditedAmount(op));
-        const { assetCode, assetType } = resolveDeliveredAsset(op);
-
-        // Collision detection: same tx hash + operation index already recorded.
-        // The unique { schoolId, txHash, opIndex } index remains authoritative.
-        const existing = await Payment.findOne({
-          schoolId,
-          txHash,
-          opIndex,
-        }).session(session);
-
-        if (existing) {
-          logger.info('paymentIngestion: duplicate payment skipped', {
-            source,
-            schoolId,
-            txHash,
-            operationIndex: opIndex,
-          });
-          continue;
-        }
-
-        const payment = await savePayment(
-          {
-            schoolId,
-            studentId: student.studentId,
-            txHash,
-            opIndex,
-            correlationId: deriveCorrelationId(txHash),
-            amount,
+  // #1804 — resolve the credited amount and exchange rate for each operation
+  // once, before opening the DB session.
+  const creditByEntry = new Map();
+  for (const entry of attributed) {
+    const amount = Number(resolveCreditedAmount(entry.op));
+    const { assetCode } = resolveDeliveredAsset(entry.op);
+    const feeCurrency = resolveFeeCurrency(school, entry.student, intent);
+    creditByEntry.set(
+      entry,
+      feeCurrency
+        ? await feeQuoteService.resolvePaymentCredit({
             assetCode,
-            assetType,
-            feeAmount,
-            feeCategory,
+            amount,
             feeCurrency,
-            // Balances sum creditedAmount only (#1974); leave null rather than
-            // invent a conversion when the asset differs from the fee currency.
-            creditedAmount: assetCode && feeCurrency && assetCode === feeCurrency ? amount : null,
-            status: 'SUCCESS',
-            memo: memo || null,
-            senderAddress: op.from || op.senderAddress || tx.senderAddress || null,
-            ledger: txLedger,
-            ledgerSequence: txLedger,
-            confirmedAt: txDate,
-            studentDeleted: !!studentDeleted,
-          },
-          { session },
-        );
-        createdPayments.push(payment);
-      }
+            intent,
+            now: txDate,
+          })
+        : null,
+    );
+  }
 
-      if (createdPayments.length > 0) {
-        if (!studentDeleted) {
-          updatedStudent =
-            (await updateStudentBalance(schoolId, student.studentId, { session })) || student;
+  const studentIds = [...groups.keys()].sort();
+  const acquiredLocks = [];
+  try {
+    for (const sid of studentIds) {
+      const key = lock.studentBalanceLockKey(schoolId, sid);
+      const info = await lock.acquire(key, STUDENT_BALANCE_LOCK_TTL_MS);
+      if (!info) {
+        for (const acquired of acquiredLocks) {
+          await lock.release(acquired.key, acquired.token);
+        }
+        logger.info('paymentIngestion: student balance lock contended', { source, schoolId, txHash });
+        return skippedResult(memoRef.student, 'lock_contended');
+      }
+      acquiredLocks.push({ key, token: info.token });
+    }
+
+    const session = await mongoose.startSession();
+    const createdPayments = [];
+    let updatedStudent = memoRef.student;
+
+    try {
+      await session.withTransaction(async () => {
+        // Lazy-require: transactionService requires this module at load time.
+        const { savePayment } = require('./transactionService');
+
+        for (const [sid, group] of groups.entries()) {
+          const feeCurrency = resolveFeeCurrency(school, group.student, intent);
+          const feeAmount =
+            intent && typeof intent.amount === 'number' ? intent.amount : group.student.feeAmount ?? null;
+          const feeCategory = intent?.feeCategory || null;
+
+          for (const entry of group.ops) {
+            const { op, opIndex, muxedId, muxedAddress } = entry;
+            const amount = Number(resolveCreditedAmount(op));
+            const { assetCode, assetType } = resolveDeliveredAsset(op);
+            const credit = creditByEntry.get(entry);
+
+            const existing = await Payment.findOne({
+              schoolId,
+              txHash,
+              opIndex,
+            }).session(session);
+
+            if (existing) {
+              logger.info('paymentIngestion: duplicate payment skipped', {
+                source,
+                schoolId,
+                txHash,
+                operationIndex: opIndex,
+              });
+              continue;
+            }
+
+            const payment = await savePayment(
+              {
+                schoolId,
+                studentId: group.student.studentId,
+                txHash,
+                opIndex,
+                correlationId: deriveCorrelationId(txHash),
+                amount,
+                assetCode,
+                assetType,
+                feeAmount,
+                feeCategory,
+                feeCurrency,
+                creditedAmount: credit ? credit.creditedAmount : null,
+                creditedFiatAmount: credit ? credit.creditedFiatAmount : null,
+                exchangeRate: credit ? credit.exchangeRate : null,
+                rateSource: credit ? credit.rateSource : null,
+                rateLocked: credit ? credit.rateLocked : false,
+                quoteExpiresAt: credit ? credit.quoteExpiresAt : null,
+                status: 'SUCCESS',
+                memo: memo || null,
+                senderAddress: op.from || op.senderAddress || tx.senderAddress || null,
+                muxedId: muxedId || null,
+                muxedAddress: muxedAddress || null,
+                ledger: txLedger,
+                ledgerSequence: txLedger,
+                confirmedAt: txDate,
+                studentDeleted: !!group.studentDeleted,
+              },
+              { session },
+            );
+            createdPayments.push(payment);
+          }
+
+          if (!group.studentDeleted && group.ops.length > 0) {
+            const studentUpdated =
+              (await updateStudentBalance(schoolId, group.student.studentId, { session })) ||
+              group.student;
+            if (sid === String(memoRef.student?.studentId)) updatedStudent = studentUpdated;
+            else if (!updatedStudent) updatedStudent = studentUpdated;
+          }
         }
 
-        if (intent && intent.status === 'pending') {
+        if (createdPayments.length > 0 && intent && intent.status === 'pending') {
           await PaymentIntent.findOneAndUpdate(
             { _id: intent._id, schoolId },
             { status: 'completed' },
             { session },
           );
         }
+      });
+    } catch (err) {
+      logger.error('paymentIngestion: failed to record transaction', {
+        source,
+        schoolId,
+        txHash,
+        error: err.message,
+      });
+      if (err.code === 'DUPLICATE_TX' || err.code === 11000) {
+        return skippedResult(memoRef.student, 'duplicate');
       }
-    });
-  } catch (err) {
-    logger.error('paymentIngestion: failed to record transaction', {
-      source,
-      schoolId,
-      txHash,
-      error: err.message,
-    });
-    if (err.code === 'DUPLICATE_TX' || err.code === 11000) {
-      return skippedResult(student, 'duplicate');
+      throw err;
+    } finally {
+      await session.endSession();
     }
-    throw err;
-  } finally {
-    await session.endSession();
-    await lock.release(studentLockKey, lockInfo.token);
-  }
 
-  return {
-    payments: createdPayments,
-    student: updatedStudent,
-    skipped: createdPayments.length === 0,
-    processed: createdPayments.length > 0,
-    paymentsRecorded: createdPayments.length,
-    reason: createdPayments.length === 0 ? 'duplicate' : undefined,
-  };
+    return {
+      payments: createdPayments,
+      student: updatedStudent || [...groups.values()][0]?.student || null,
+      skipped: createdPayments.length === 0,
+      processed: createdPayments.length > 0,
+      paymentsRecorded: createdPayments.length,
+      reason: createdPayments.length === 0 ? 'duplicate' : undefined,
+    };
+  } finally {
+    for (const acquired of acquiredLocks) {
+      await lock.release(acquired.key, acquired.token);
+    }
+  }
 }
 
 module.exports = {

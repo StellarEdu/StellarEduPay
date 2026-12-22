@@ -40,8 +40,6 @@ const schema = Joi.object({
     .default(null),
   USDC_ISSUER: Joi.string().pattern(/^G[A-Z2-7]{55}$/).optional(),
   ACCEPTED_ASSET: Joi.string().valid("XLM", "USDC").default("XLM"),
-  CONFIRMATION_THRESHOLD: Joi.number().integer().min(0).default(2),
-  FINALIZATION_THRESHOLD: Joi.number().integer().min(0).optional(),
 
   // ── Sync / polling ──────────────────────────────────────────────────────────
   POLL_INTERVAL_MS: Joi.number().integer().min(0).default(30000),
@@ -269,19 +267,8 @@ const USDC_ISSUER =
 // Which asset the school accepts: 'XLM' (default) or 'USDC'
 const ACCEPTED_ASSET = env.ACCEPTED_ASSET;
 
-const CONFIRMATION_THRESHOLD = env.CONFIRMATION_THRESHOLD;
-
-// Finality threshold (issue #747): ledgers required beyond CONFIRMATION_THRESHOLD
-// before a payment is promoted from 'confirmed' to 'finalized' — the point at
-// which it is treated as practically irreversible and should never require
-// manual correction. Must be >= CONFIRMATION_THRESHOLD; defaults to 5x it.
-const FINALIZATION_THRESHOLD =
-  env.FINALIZATION_THRESHOLD ?? CONFIRMATION_THRESHOLD * 5;
-if (FINALIZATION_THRESHOLD < CONFIRMATION_THRESHOLD) {
-  throw new Error(
-    "[Config] FINALIZATION_THRESHOLD must be >= CONFIRMATION_THRESHOLD.",
-  );
-}
+// #1803 — Stellar SCP finality is deterministic. The old ledger-count
+// CONFIRMATION_THRESHOLD / FINALIZATION_THRESHOLD settings were removed.
 
 const POLL_INTERVAL_MS = env.POLL_INTERVAL_MS;
 
@@ -504,8 +491,6 @@ const config = {
   SCHOOL_WALLET_ADDRESS,
   USDC_ISSUER,
   ACCEPTED_ASSET,
-  CONFIRMATION_THRESHOLD,
-  FINALIZATION_THRESHOLD,
   POLL_INTERVAL_MS,
   SYNC_INTERVAL_MS,
   SYNC_LOCK_TTL_MS,

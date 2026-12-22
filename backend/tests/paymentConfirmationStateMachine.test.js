@@ -20,81 +20,26 @@ const {
   isConfirmedOrAbove,
 } = require('../src/services/paymentConfirmationStateMachine');
 
-const CONFIRMATION_THRESHOLD = 2;
-const FINALIZATION_THRESHOLD = 10;
-
+// #1803 — Stellar SCP finality is deterministic, so there are no ledger-depth
+// thresholds anymore.
 describe('computeTargetState', () => {
-  it('returns detected when ledger info is unknown', () => {
-    expect(
-      computeTargetState({
-        txLedger: null,
-        latestLedgerSequence: 100,
-        confirmationThreshold: CONFIRMATION_THRESHOLD,
-        finalizationThreshold: FINALIZATION_THRESHOLD,
-      }),
-    ).toBe(CONFIRMATION_STATES.DETECTED);
-
-    expect(
-      computeTargetState({
-        txLedger: 100,
-        latestLedgerSequence: null,
-        confirmationThreshold: CONFIRMATION_THRESHOLD,
-        finalizationThreshold: FINALIZATION_THRESHOLD,
-      }),
-    ).toBe(CONFIRMATION_STATES.DETECTED);
+  it('returns detected when the transaction ledger is unknown', () => {
+    expect(computeTargetState({ txLedger: null, latestLedgerSequence: 100 }))
+      .toBe(CONFIRMATION_STATES.DETECTED);
   });
 
-  it('returns detected at depth 0 (tx ledger == latest ledger)', () => {
+  it('returns confirmed immediately at depth 0 (closed-ledger tx)', () => {
+    expect(computeTargetState({ txLedger: 100, latestLedgerSequence: 100 }))
+      .toBe(CONFIRMATION_STATES.CONFIRMED);
+  });
+
+  it('ignores legacy threshold arguments and still confirms immediately', () => {
     expect(
       computeTargetState({
         txLedger: 100,
         latestLedgerSequence: 100,
-        confirmationThreshold: CONFIRMATION_THRESHOLD,
-        finalizationThreshold: FINALIZATION_THRESHOLD,
-      }),
-    ).toBe(CONFIRMATION_STATES.DETECTED);
-  });
-
-  it('returns pending once at least 1 ledger has closed but below the confirmation threshold', () => {
-    expect(
-      computeTargetState({
-        txLedger: 100,
-        latestLedgerSequence: 101,
-        confirmationThreshold: CONFIRMATION_THRESHOLD,
-        finalizationThreshold: FINALIZATION_THRESHOLD,
-      }),
-    ).toBe(CONFIRMATION_STATES.PENDING);
-  });
-
-  it('returns confirmed once depth meets the confirmation threshold', () => {
-    expect(
-      computeTargetState({
-        txLedger: 100,
-        latestLedgerSequence: 102,
-        confirmationThreshold: CONFIRMATION_THRESHOLD,
-        finalizationThreshold: FINALIZATION_THRESHOLD,
-      }),
-    ).toBe(CONFIRMATION_STATES.CONFIRMED);
-  });
-
-  it('returns finalized once depth meets the finalization threshold', () => {
-    expect(
-      computeTargetState({
-        txLedger: 100,
-        latestLedgerSequence: 110,
-        confirmationThreshold: CONFIRMATION_THRESHOLD,
-        finalizationThreshold: FINALIZATION_THRESHOLD,
-      }),
-    ).toBe(CONFIRMATION_STATES.FINALIZED);
-  });
-
-  it('can jump straight from unseen to confirmed/finalized when first observed deep in the chain', () => {
-    expect(
-      computeTargetState({
-        txLedger: 100,
-        latestLedgerSequence: 103,
-        confirmationThreshold: CONFIRMATION_THRESHOLD,
-        finalizationThreshold: FINALIZATION_THRESHOLD,
+        confirmationThreshold: 5,
+        finalizationThreshold: 20,
       }),
     ).toBe(CONFIRMATION_STATES.CONFIRMED);
   });
@@ -105,8 +50,6 @@ describe('computeTargetState', () => {
         txLedger: 100,
         latestLedgerSequence: 200,
         isSuspicious: true,
-        confirmationThreshold: CONFIRMATION_THRESHOLD,
-        finalizationThreshold: FINALIZATION_THRESHOLD,
       }),
     ).toBe(CONFIRMATION_STATES.FAILED);
   });
