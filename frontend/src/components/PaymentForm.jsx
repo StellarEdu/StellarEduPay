@@ -536,44 +536,56 @@ export default function PaymentForm({ initialStudentId = "", publicMode = false 
 
               {/* QR Code */}
               {(instructions.destination || instructions.walletAddress) && (instructions.memo || instructions.muxedAddress) && (() => {
-                const nonNative = instructions.acceptedAssets?.find(
-                  a => a.code !== "XLM" && a.type !== "native"
-                );
                 const memoTypes = availableMemoTypes(instructions.memo);
                 // Guard against a stale selection if the memo changes to one
                 // that has no numeric equivalent.
                 const activeMemoType = memoTypes.includes(memoType) ? memoType : "MEMO_TEXT";
-                const paymentUri = generateStellarPaymentUri({
-                  destination: instructions.destination || instructions.muxedAddress || instructions.walletAddress,
-                  amount: instructions.amountDue ?? instructions.feeAmount ?? student.feeAmount ?? 0,
-                  memo: instructions.memo,
-                  memoType: activeMemoType,
-                  assetCode: nonNative?.code,
-                  assetIssuer: nonNative?.issuer,
-                });
-                const encodedMemo = encodeMemo(instructions.memo, activeMemoType);
-                const qrAmount = instructions.feeAmount ?? student.feeAmount ?? 0;
+                // #2234 — the QR must request the asset the fee is denominated
+                // in, not whichever non-native asset happens to be listed first.
                 const feeCurrency = instructions.feeCurrency || student.feeCurrency || "XLM";
+                const acceptedAssets = instructions.acceptedAssets || [];
+                const isNativeCurrency = feeCurrency === "XLM" || feeCurrency === "native";
+                const feeAsset = isNativeCurrency
+                  ? { code: "XLM", issuer: null }
+                  : acceptedAssets.find(a => a.code === feeCurrency);
+                const qrAmount = instructions.amountDue ?? instructions.feeAmount ?? student.feeAmount ?? 0;
+                const paymentUri = feeAsset
+                  ? generateStellarPaymentUri({
+                      destination: instructions.destination || instructions.muxedAddress || instructions.walletAddress,
+                      amount: qrAmount,
+                      memo: instructions.memo,
+                      memoType: activeMemoType,
+                      assetCode: feeAsset.code,
+                      assetIssuer: feeAsset.issuer,
+                    })
+                  : null;
+                const encodedMemo = encodeMemo(instructions.memo, activeMemoType);
                 const downloadFilename = `stellar-payment-${instructions.memo}.png`;
                 return (
                   <div style={{ textAlign: "center", marginTop: "1.25rem", padding: "1.25rem", background: "var(--bg-subtle, var(--bg))", borderRadius: "var(--radius-sm)", border: "1px solid var(--border)" }}>
                     <span className="pf-section-label" style={{ display: "block", marginBottom: "0.75rem" }}>
                       {t("paymentForm.scanWithWallet")}
                     </span>
-                    <div
-                      ref={qrWrapperRef}
-                      style={{ display: "inline-flex", padding: "0.75rem", background: "#fff", borderRadius: "var(--radius-sm)", maxWidth: "100%" }}
-                    >
-                      {/* #1384 — 200px is the WCAG-friendly minimum for a
-                          scannable QR on a mobile screen; fits comfortably
-                          within a 360px viewport alongside the card padding. */}
-                      <QRCodeSVG
-                        value={paymentUri}
-                        size={200}
-                        role="img"
-                        aria-label={t("paymentForm.qrPayAria", { amount: qrAmount, currency: feeCurrency, memo: instructions.memo })}
-                      />
-                    </div>
+                    {paymentUri ? (
+                      <div
+                        ref={qrWrapperRef}
+                        style={{ display: "inline-flex", padding: "0.75rem", background: "#fff", borderRadius: "var(--radius-sm)", maxWidth: "100%" }}
+                      >
+                        {/* #1384 — 200px is the WCAG-friendly minimum for a
+                            scannable QR on a mobile screen; fits comfortably
+                            within a 360px viewport alongside the card padding. */}
+                        <QRCodeSVG
+                          value={paymentUri}
+                          size={200}
+                          role="img"
+                          aria-label={t("paymentForm.qrPayAria", { amount: qrAmount, currency: feeCurrency, memo: instructions.memo })}
+                        />
+                      </div>
+                    ) : (
+                      <p role="alert" style={{ fontSize: "0.8125rem", color: "var(--text-muted)" }}>
+                        {t("paymentForm.qrUnavailableCurrency", { currency: feeCurrency })}
+                      </p>
+                    )}
                     <p style={{ marginTop: "0.625rem", fontSize: "0.75rem", color: "var(--text-muted)" }}>
                       {t("paymentForm.walletCompatibility")}
                     </p>
@@ -626,28 +638,30 @@ export default function PaymentForm({ initialStudentId = "", publicMode = false 
                     )}
 
                     {/* QR actions */}
-                    <div style={{ display: "flex", gap: "0.5rem", justifyContent: "center", marginTop: "0.875rem", flexWrap: "wrap" }}>
-                      <button
-                        type="button"
-                        onClick={() => copy(paymentUri, "qr-uri", t("paymentForm.uriCopied"))}
-                        className="btn btn-sm btn-ghost"
-                        aria-label={copied === "qr-uri" ? t("paymentForm.uriCopied") : t("paymentForm.copyUri")}
-                        style={{ gap: "0.35rem" }}
-                      >
-                        {copied === "qr-uri" ? <IconCheck size={13} /> : <IconCopy size={13} />}
-                        {copied === "qr-uri" ? t("actions.copied") : t("paymentForm.copyUri")}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => downloadQr(downloadFilename)}
-                        className="btn btn-sm btn-ghost"
-                        aria-label={t("paymentForm.downloadQrAria")}
-                        style={{ gap: "0.35rem" }}
-                      >
-                        <IconDownload size={13} />
-                        {t("paymentForm.downloadQr")}
-                      </button>
-                    </div>
+                    {paymentUri && (
+                      <div style={{ display: "flex", gap: "0.5rem", justifyContent: "center", marginTop: "0.875rem", flexWrap: "wrap" }}>
+                        <button
+                          type="button"
+                          onClick={() => copy(paymentUri, "qr-uri", t("paymentForm.uriCopied"))}
+                          className="btn btn-sm btn-ghost"
+                          aria-label={copied === "qr-uri" ? t("paymentForm.uriCopied") : t("paymentForm.copyUri")}
+                          style={{ gap: "0.35rem" }}
+                        >
+                          {copied === "qr-uri" ? <IconCheck size={13} /> : <IconCopy size={13} />}
+                          {copied === "qr-uri" ? t("actions.copied") : t("paymentForm.copyUri")}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => downloadQr(downloadFilename)}
+                          className="btn btn-sm btn-ghost"
+                          aria-label={t("paymentForm.downloadQrAria")}
+                          style={{ gap: "0.35rem" }}
+                        >
+                          <IconDownload size={13} />
+                          {t("paymentForm.downloadQr")}
+                        </button>
+                      </div>
+                    )}
                   </div>
                 );
               })()}
