@@ -298,7 +298,14 @@ async function createPaymentIntent(req, res, next) {
     const limitValidation = await validatePaymentAmount(feeAmount, { schoolId });
     if (!limitValidation.valid) return res.status(400).json({ error: limitValidation.error, code: limitValidation.code });
 
-    const ttlMs = parseInt(process.env.PAYMENT_INTENT_TTL_MS, 10) || 24 * 60 * 60 * 1000;
+    // #2237 — one TTL setting: PAYMENT_INTENT_TTL_SECONDS (default 24h) governs
+    // how long an intent stays pending. PAYMENT_INTENT_TTL_MS is still honoured
+    // for backwards compatibility when the seconds var is unset.
+    const ttlMs =
+      parseInt(process.env.PAYMENT_INTENT_TTL_SECONDS, 10) * 1000 ||
+      parseInt(process.env.PAYMENT_INTENT_TTL_MS, 10) ||
+      24 * 60 * 60 * 1000;
+    const purgeTtlMs = PaymentIntent.INTENT_PURGE_TTL_MS || 180 * 24 * 60 * 60 * 1000;
 
     const feeCurrency = student.feeCurrency || req.school.feeCurrency || 'XLM';
 
@@ -340,6 +347,7 @@ async function createPaymentIntent(req, res, next) {
           memo,
           status: 'pending',
           expiresAt: new Date(Date.now() + ttlMs),
+          purgeAt: new Date(Date.now() + ttlMs + purgeTtlMs),
           startedAt: new Date(),
         });
       } catch (err) {
