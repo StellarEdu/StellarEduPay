@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 
 import { apiUrl } from '../config/apiBase';
+import { useActiveSchoolId } from './useActiveSchoolId';
 
 // After this many consecutive closed-connection errors we stop retrying and
 // surface a 'failed' status so the UI can prompt the user to refresh.
@@ -37,6 +38,10 @@ export function usePaymentEvents({ enabled = true, onEvent } = {}) {
   const retryDelayRef = useRef(1000);
   const retryCountRef = useRef(0);
   const onEventRef = useRef(onEvent);
+  // Issue #2241 — resolve the active school through the shared hook so
+  // super-admins (who have no schoolId of their own) stream the school chosen
+  // in the school switcher, and so a switcher change re-opens the stream.
+  const activeSchoolId = useActiveSchoolId();
 
   // Keep the callback ref current without re-connecting the stream.
   useEffect(() => {
@@ -46,7 +51,7 @@ export function usePaymentEvents({ enabled = true, onEvent } = {}) {
   const connect = useCallback(() => {
     if (typeof window === 'undefined') return;
 
-    const schoolId = localStorage.getItem('schoolId');
+    const schoolId = activeSchoolId;
     // Issue #1574 — EventSource cannot send custom headers; schoolId must be
     // passed as a query parameter so resolveSchool can identify the tenant.
     // If no schoolId is stored (e.g. the public pay-fees page) the hook should
@@ -125,10 +130,16 @@ export function usePaymentEvents({ enabled = true, onEvent } = {}) {
       retryCountRef.current = 0;
       setConnectionStatus('connected');
     });
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [activeSchoolId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!enabled) return;
+
+    // Issue #2241 — a school switch starts a fresh stream with fresh retry
+    // counters, so a previously exhausted connection does not stay 'failed'.
+    retryCountRef.current = 0;
+    retryDelayRef.current = 1000;
+    setConnectionStatus('connected');
 
     connect();
 
@@ -139,7 +150,7 @@ export function usePaymentEvents({ enabled = true, onEvent } = {}) {
         esRef.current = null;
       }
     };
-  }, [enabled, connect]);
+  }, [enabled, connect, activeSchoolId]);
 
   return { degraded, connectionStatus };
 }

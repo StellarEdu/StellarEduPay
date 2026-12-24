@@ -4,6 +4,41 @@ import { createPaymentPlan, getPaymentPlan, cancelPaymentPlan } from "../service
 import ConfirmationModal from "./ConfirmationModal";
 import { IconAlertTriangle, IconCheck, IconX } from "./Icons";
 
+const STROOPS_PER_XLM = 10000000;
+
+// Parses a user-entered XLM amount. Rejects non-decimal notation (e.g. "1e3"),
+// negatives, and anything that is not a finite number.
+export function parseAmount(value) {
+  if (typeof value === "number") {
+    return Number.isFinite(value) && value > 0 ? value : null;
+  }
+  const raw = String(value ?? "").trim();
+  if (!/^\d+(\.\d+)?$/.test(raw)) return null;
+  const num = Number(raw);
+  return Number.isFinite(num) && num > 0 ? num : null;
+}
+
+export function toStroops(amount) {
+  return Math.round(Number(amount) * STROOPS_PER_XLM);
+}
+
+// Adds whole months without overflowing the day of month (Jan 31 -> Feb 28/29).
+export function addMonthsClamped(date, months) {
+  const year = date.getFullYear();
+  const month = date.getMonth() + months;
+  const day = date.getDate();
+  const lastDay = new Date(year, month + 1, 0).getDate();
+  return new Date(year, month, Math.min(day, lastDay));
+}
+
+// Emits a local YYYY-MM-DD string so the stored date matches the displayed date.
+export function formatLocalDate(date) {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
 export default function PaymentPlanForm({ student, onClose, onSave }) {
   const { t } = useTranslation();
   const [mode, setMode] = useState("view"); // "view", "create", or "cancel"
@@ -44,25 +79,27 @@ export default function PaymentPlanForm({ student, onClose, onSave }) {
 
   function generateInstallments(amount, count) {
     const numCount = Math.max(1, Math.min(12, parseInt(count, 10) || 1));
-    const perInstallment = amount / numCount;
+    const totalStroops = toStroops(amount);
+    const baseStroops = Math.floor(totalStroops / numCount);
+    const remainderStroops = totalStroops - baseStroops * numCount;
     const today = new Date();
     const newInstallments = [];
 
     for (let i = 0; i < numCount; i++) {
-      const dueDate = new Date(today);
-      dueDate.setMonth(dueDate.getMonth() + (i + 1));
+      const stroops = i === numCount - 1 ? baseStroops + remainderStroops : baseStroops;
       newInstallments.push({
-        amount: i === numCount - 1 ? amount - (perInstallment * i) : perInstallment,
-        dueDate: dueDate.toISOString().split("T")[0],
+        amount: stroops / STROOPS_PER_XLM,
+        dueDate: formatLocalDate(addMonthsClamped(today, i + 1)),
       });
     }
     setInstallments(newInstallments);
   }
 
   function handleAmountChange(e) {
-    const amt = parseFloat(e.target.value) || 0;
-    setTotalAmount(amt);
-    if (amt > 0 && installmentCount) {
+    const raw = e.target.value;
+    setTotalAmount(raw);
+    const amt = parseAmount(raw);
+    if (amt !== null && amt > 0 && installmentCount) {
       generateInstallments(amt, installmentCount);
     }
   }
@@ -70,14 +107,15 @@ export default function PaymentPlanForm({ student, onClose, onSave }) {
   function handleInstallmentCountChange(e) {
     const count = e.target.value;
     setInstallmentCount(count);
-    if (totalAmount && count) {
-      generateInstallments(totalAmount, count);
+    const amt = parseAmount(totalAmount);
+    if (amt !== null && amt > 0 && count) {
+      generateInstallments(amt, count);
     }
   }
 
   function handleInstallmentAmountChange(index, value) {
     const newInstallments = [...installments];
-    newInstallments[index].amount = parseFloat(value) || 0;
+    newInstallments[index].amount = value;
     setInstallments(newInstallments);
   }
 
