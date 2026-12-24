@@ -31,9 +31,20 @@ async function cleanupExpiredSessions() {
       const ids = expiredIntents.map((intent) => intent._id);
 
       // Same cross-tenant bypass: the update spans all schools.
+      // #2237 — expired intents are retained (not deleted) so the memo →
+      // student mapping survives for late payments; purgeAt drives the TTL.
+      const purgeTtlMs = PaymentIntent.INTENT_PURGE_TTL_MS || 180 * 24 * 60 * 60 * 1000;
+      const now = Date.now();
       const result = await PaymentIntent.updateMany(
         { _id: { $in: ids }, status: 'pending' },
-        { $set: { status: 'expired' } },
+        [
+          {
+            $set: {
+              status: 'expired',
+              purgeAt: { $add: [{ $ifNull: ['$expiresAt', new Date(now)] }, purgeTtlMs] },
+            },
+          },
+        ],
         { _bypassTenantScope: true }
       );
 
