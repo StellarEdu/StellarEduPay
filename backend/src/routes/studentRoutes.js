@@ -34,12 +34,13 @@ const { requireSchoolAuth } = require('../middleware/auth');
 const { auditContext } = require('../middleware/auditContext');
 const { bulkImportLimiter, publicStudentLimiter } = require('../middleware/rateLimiter');
 const streamingCsvUpload = require('../middleware/streamingCsvUpload');
+const config = require('../config');
 
 router.use(resolveSchool);
 
 // Staff+ can manage students (owner, staff)
 router.post('/', requireSchoolAuth(['owner', 'staff']), validateRegisterStudent, auditContext, registerStudent);
-router.post('/bulk', requireSchoolAuth(['owner', 'staff']), bulkImportLimiter, express.json({ limit: '1mb' }), streamingCsvUpload(), auditContext, bulkImportStudents);
+router.post('/bulk', requireSchoolAuth(['owner', 'staff']), bulkImportLimiter, express.json({ limit: config.BULK_IMPORT_BODY_SIZE }), streamingCsvUpload(), auditContext, bulkImportStudents);
 router.get('/', requireSchoolAuth(['owner', 'staff', 'read_only']), validateGetAllStudentsQuery, getAllStudents);
 router.get('/bulk/template.csv', requireSchoolAuth(['owner', 'staff', 'read_only']), getBulkImportTemplate);
 router.get('/export', requireSchoolAuth(['owner', 'staff', 'read_only']), validateExportStudentsQuery, exportStudents);

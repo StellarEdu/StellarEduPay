@@ -335,7 +335,7 @@ To protect against oversized payload attacks, the API enforces JSON body size li
 | Endpoint | Limit |
 |----------|-------|
 | All endpoints (default) | `10kb` (configurable via `MAX_BODY_SIZE` env var) |
-| `POST /api/students/bulk` | `1mb` |
+| `POST /api/students/bulk` | `BULK_IMPORT_BODY_SIZE` (derived from `CSV_MAX_ROWS`, min `1mb`) |
 
 Requests that exceed the applicable limit are rejected before reaching any handler:
 
@@ -344,7 +344,7 @@ HTTP 413
 { "error": "request entity too large" }
 ```
 
-The global limit can be tuned via the `MAX_BODY_SIZE` environment variable (e.g. `MAX_BODY_SIZE=50kb`). The bulk import override is fixed at `1mb` regardless of `MAX_BODY_SIZE`.
+The global limit can be tuned via the `MAX_BODY_SIZE` environment variable (e.g. `MAX_BODY_SIZE=50kb`). The bulk import limit is independent of `MAX_BODY_SIZE`: it comes from `BULK_IMPORT_BODY_SIZE`, which defaults to a value derived from `CSV_MAX_ROWS` (about 1 KB per row, never below `1mb`).
 
 ---
 

@@ -1,5 +1,6 @@
 import { validateStellarAmount } from './stellarAmount';
 import { encodeMemo, isEncodableMemo, normalizeMemoType } from './stellarMemo';
+import { NETWORK_PASSPHRASES } from './walletPaymentRequest';
 
 /**
  * Generate a Stellar SEP-0007 payment URI
@@ -12,6 +13,8 @@ import { encodeMemo, isEncodableMemo, normalizeMemoType } from './stellarMemo';
  * @param {string} [params.memoType='MEMO_TEXT'] - MEMO_TEXT, MEMO_ID or MEMO_HASH
  * @param {string} [params.assetCode='XLM'] - Asset code (XLM, USDC, etc.)
  * @param {string} [params.assetIssuer] - Asset issuer (required for non-native assets)
+ * @param {string} [params.networkPassphrase] - Stellar network passphrase; emitted as
+ *   `network_passphrase` for non-public networks (#2235)
  * @returns {string} Stellar payment URI
  */
 export function generateStellarPaymentUri({
@@ -21,6 +24,7 @@ export function generateStellarPaymentUri({
   memoType = 'MEMO_TEXT',
   assetCode = 'XLM',
   assetIssuer = null,
+  networkPassphrase = null,
 }) {
   if (!destination) {
     throw new Error('Destination wallet address is required');
@@ -51,12 +55,21 @@ export function generateStellarPaymentUri({
     params.append('memo_type', type);
   }
 
-  // For non-native assets, include asset code and issuer
+  // For non-native assets, include asset code and issuer. A non-native asset
+  // without an issuer is not a valid Stellar asset, so refuse to emit a URI
+  // the wallet could never resolve (#2235).
   if (assetCode !== 'XLM' && assetCode !== 'native') {
-    params.append('asset_code', assetCode);
-    if (assetIssuer) {
-      params.append('asset_issuer', assetIssuer);
+    if (!assetIssuer) {
+      throw new Error(`Asset issuer is required for non-native asset ${assetCode}`);
     }
+    params.append('asset_code', assetCode);
+    params.append('asset_issuer', assetIssuer);
+  }
+
+  // SEP-0007 defaults to the public network when network_passphrase is absent,
+  // so any other network must be stated explicitly (#2235).
+  if (networkPassphrase && networkPassphrase !== NETWORK_PASSPHRASES.PUBLIC) {
+    params.append('network_passphrase', networkPassphrase);
   }
 
   return `web+stellar:pay?${params.toString()}`;

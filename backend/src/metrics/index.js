@@ -247,6 +247,14 @@ const authIpBlocksTotal = new client.Counter({
   registers: [registry],
 });
 
+// #2233 — audit writes that failed after all retries. Any increase means the
+// compliance audit trail has a gap and must be investigated.
+const auditWriteFailuresTotal = new client.Counter({
+  name: 'audit_write_failures_total',
+  help: 'Total number of audit log writes that failed after all retries',
+  registers: [registry],
+});
+
 const transactionQueueDepth = new client.Gauge({
   name: 'transaction_queue_depth',
   help: 'Number of actionable (waiting, active, delayed) transaction queue jobs',
@@ -725,6 +733,7 @@ module.exports = {
   receiptGenerationFailuresTotal,
   sendAdminAlertTotal,
   authIpBlocksTotal,
+  auditWriteFailuresTotal,
   transactionQueueDepth,
   transactionQueueDepthAlertThreshold,
   setTransactionQueueAlertThreshold,

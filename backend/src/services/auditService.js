@@ -74,10 +74,14 @@ function _computeEntryHash(fields) {
  * chain cannot fork.
  */
 async function _reserveSequence(schoolId) {
-  const counter = await AuditLog.findOneAndUpdate(
-    { schoolId, seq: { $exists: false } },
+  // #2233 — the counter lives in its own `auditcounters` collection. Upserting
+  // into `auditlogs` itself created a stray document that collided with the
+  // unique { schoolId, seq } index on every subsequent append (E11000).
+  const counters = AuditLog.db.collection('auditcounters');
+  const counter = await counters.findOneAndUpdate(
+    { _id: `audit:${schoolId}` },
     { $inc: { seq: 1 } },
-    { new: true, upsert: true, setDefaultsOnInsert: true }
+    { new: true, upsert: true }
   );
   return counter.seq;
 }
