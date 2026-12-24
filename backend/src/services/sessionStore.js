@@ -427,6 +427,9 @@ async function revokeAllUserSessions(userId) {
   // refresh tokens. Each one is also the sid of an access token that must stop working.
   const sessionIds = new Set();
 
+  // #2262 — fail closed: if the shared store cannot be read or written, the
+  // revocation is NOT applied on other replicas, so surface the error instead
+  // of reporting a false success. Callers map TokenStoreUnavailableError to 503.
   const listed = await store.listUserSessions(key);
   for (const sess of listed) {
     if (sess && sess.sessionId) sessionIds.add(sess.sessionId);
@@ -434,6 +437,7 @@ async function revokeAllUserSessions(userId) {
 
   const revoked = await store.revokeAllUserTokens(key, parseTTL('JWT_REFRESH_TOKEN_TTL', DEFAULT_REFRESH_TTL));
 
+  // Only deny access tokens locally once the shared revocation has succeeded.
   denyAccessTokens(sessionIds);
 
   // Best-effort: clear login lockout counters if the auth controller exposes
