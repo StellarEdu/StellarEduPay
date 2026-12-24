@@ -591,52 +591,84 @@ async function getPublicStudentInfo(req, res, next) {
   }
 }
 
+// #2246 — status buckets derived from the stored balance fields maintained by
+// updateStudentBalance (the canonical writer), never from a re-aggregation of
+// payments. Mirrors the filters used by GET /api/students.
+const SUMMARY_STATUS_FILTERS = {
+  paid: { feePaid: true },
+  unpaid: { feePaid: false, totalPaid: { $lte: 0 } },
+  partial: { feePaid: false, totalPaid: { $gt: 0 } },
+};
+
+function summaryStatusOf(student) {
+  if (student.feePaid) return 'paid';
+  return (student.totalPaid || 0) > 0 ? 'partial' : 'unpaid';
+}
+
 async function getPaymentSummary(req, res, next) {
   try {
-    const Payment = require('../models/paymentModel');
+    const { page, limit, skip } = parsePagination(req, { defaultLimit: 50, maxLimit: 200 });
 
-    const [students, payments] = await Promise.all([
-      Student.find({ schoolId: req.schoolId }).lean(),
-      // #1974 — sum the fee-currency credit, not the raw asset amount.
-      Payment.aggregate([
-        {
-          $match: {
-            schoolId: req.schoolId,
-            status: 'SUCCESS',
-            isSuspicious: { $ne: true },
-            deletedAt: null,
-            creditedAmount: { $ne: null },
-          },
-        },
-        { $group: { _id: '$studentId', totalPaid: { $sum: { $toDecimal: '$creditedAmount' } } } },
-      ]),
+    // The softDelete plugin auto-filters deletedAt: null, so soft-deleted
+    // students are excluded from both the counts and the list.
+    const baseFilter = { schoolId: req.schoolId };
+
+    if (req.query.class) {
+      baseFilter.class = req.query.class;
+    }
+
+    if (req.query.search !== undefined) {
+      if (typeof req.query.search !== 'string') {
+        return res.status(400).json({ error: 'search must be a string', code: 'VALIDATION_ERROR' });
+      }
+      const trimmedSearch = req.query.search.trim();
+      if (trimmedSearch) {
+        const escaped = trimmedSearch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const re = new RegExp(`^${escaped.toLowerCase()}`);
+        baseFilter.$or = [{ nameLower: re }, { studentIdLower: re }];
+      }
+    }
+
+    let listFilter = baseFilter;
+    if (req.query.status) {
+      const statusFilter = SUMMARY_STATUS_FILTERS[req.query.status];
+      if (!statusFilter) {
+        return res.status(400).json({ error: 'status must be paid, unpaid, or partial', code: 'VALIDATION_ERROR' });
+      }
+      listFilter = { ...baseFilter, ...statusFilter };
+    }
+
+    const [students, total, paid, partial, unpaid] = await Promise.all([
+      Student.find(listFilter)
+        .select('studentId name class feeAmount feeCurrency totalPaid remainingBalance feePaid')
+        .sort({ createdAt: -1 })
+        .skip(skip)
+        .limit(limit)
+        .lean(),
+      Student.countDocuments(listFilter),
+      Student.countDocuments({ ...baseFilter, ...SUMMARY_STATUS_FILTERS.paid }),
+      Student.countDocuments({ ...baseFilter, ...SUMMARY_STATUS_FILTERS.partial }),
+      Student.countDocuments({ ...baseFilter, ...SUMMARY_STATUS_FILTERS.unpaid }),
     ]);
 
-    const paidMap = Object.fromEntries(payments.map(p => [p._id, Number(p.totalPaid)]));
+    const summary = students.map(s => ({
+      studentId: s.studentId,
+      name: s.name,
+      class: s.class,
+      feeAmount: s.feeAmount,
+      feeCurrency: s.feeCurrency || null,
+      totalPaid: s.totalPaid || 0,
+      remaining: s.remainingBalance ?? Math.max(0, s.feeAmount - (s.totalPaid || 0)),
+      status: summaryStatusOf(s),
+    }));
 
-    const summary = students.map(s => {
-      const totalPaid = parseFloat((paidMap[s.studentId] || 0).toFixed(7));
-      const remaining = parseFloat(Math.max(0, s.feeAmount - totalPaid).toFixed(7));
-      const status = totalPaid === 0 ? 'unpaid'
-        : totalPaid < s.feeAmount ? 'partial'
-          : totalPaid > s.feeAmount ? 'overpaid'
-            : 'paid';
-
-      return {
-        studentId: s.studentId,
-        name: s.name,
-        class: s.class,
-        feeAmount: s.feeAmount,
-        feeCurrency: s.feeCurrency || null,
-        totalPaid,
-        remaining,
-        status,
-      };
+    res.json({
+      total,
+      page,
+      pages: Math.ceil(total / limit),
+      counts: { paid, partial, unpaid },
+      students: summary,
     });
-
-    const counts = summary.reduce((acc, s) => { acc[s.status] = (acc[s.status] || 0) + 1; return acc; }, {});
-
-    res.json({ total: students.length, counts, students: summary });
   } catch (err) {
     next(err);
   }

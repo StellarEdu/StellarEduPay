@@ -30,7 +30,9 @@ const pendingVerificationSchema = new mongoose.Schema(
   { timestamps: true },
 );
 
-pendingVerificationSchema.index({ schoolId: 1, status: 1, nextRetryAt: 1 });
+// Pending-verification listing: filter by school + status, ordered by
+// (nextRetryAt, _id) for cursor pagination (Issue #2251).
+pendingVerificationSchema.index({ schoolId: 1, status: 1, nextRetryAt: 1, _id: 1 });
 // Retry worker: find pending items ready for retry
 pendingVerificationSchema.index({ status: 1, nextRetryAt: 1 });
 // Efficient retry worker queries: filter by due time and attempt count
