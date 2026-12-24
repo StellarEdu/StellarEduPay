@@ -39,6 +39,79 @@ const CHANNEL_PREFIX = 'sse:';
 const HEARTBEAT_MS = parseInt(process.env.SSE_HEARTBEAT_MS, 10) || 15000;
 const MAX_CONNECTIONS_PER_SCHOOL =
   parseInt(process.env.SSE_MAX_CONNECTIONS_PER_SCHOOL, 10) || 100;
+// Issue #2257: per-user cap, enforced alongside the per-school cap so a single
+// account cannot exhaust a school's whole SSE budget.
+const MAX_CONNECTIONS_PER_USER =
+  parseInt(process.env.SSE_MAX_CONNECTIONS_PER_USER, 10) || 10;
+
+// ── Distributed connection counting (Issue #2257) ────────────────────────────
+// The per-school / per-user caps must hold across every replica, so the counts
+// live in Redis as sorted sets of connection ids scored by expiry timestamp.
+// Each connection refreshes its own entry on the heartbeat (TTL heartbeat) and
+// removes it on close, so a crashed replica's entries age out instead of
+// leaking budget forever. When Redis is unavailable we fall back to the
+// process-local registry and log a warning — the cap is then per-pod only.
+const CONN_COUNT_PREFIX = 'sse:conn:';
+const CONN_TTL_MS = Math.max(HEARTBEAT_MS * 3, 30000);
+let _fallbackWarned = false;
+
+function schoolCountKey(schoolId) {
+  return `${CONN_COUNT_PREFIX}school:${schoolId}`;
+}
+
+function userCountKey(schoolId, userId) {
+  return `${CONN_COUNT_PREFIX}user:${schoolId}:${userId}`;
+}
+
+function _warnFallback(reason) {
+  if (_fallbackWarned) return;
+  _fallbackWarned = true;
+  logger.warn(
+    'SSE connection caps falling back to per-pod counting — Redis unavailable',
+    { reason }
+  );
+}
+
+function _redisForCounts() {
+  if (!publisher || !_publisherHealthy) return null;
+  return publisher;
+}
+
+/**
+ * Atomically prune expired entries, reject when either cap is reached, and
+ * register the connection id. Returns 1 when admitted, 0 when rejected.
+ */
+const ADMIT_SCRIPT = `
+local now = tonumber(ARGV[1])
+local ttl = tonumber(ARGV[2])
+local maxSchool = tonumber(ARGV[3])
+local maxUser = tonumber(ARGV[4])
+local connId = ARGV[5]
+local schoolKey = KEYS[1]
+local userKey = KEYS[2]
+redis.call('ZREMRANGEBYSCORE', schoolKey, '-inf', now)
+redis.call('ZREMRANGEBYSCORE', userKey, '-inf', now)
+if redis.call('ZCARD', schoolKey) >= maxSchool then return 0 end
+if maxUser > 0 and redis.call('ZCARD', userKey) >= maxUser then return 0 end
+redis.call('ZADD', schoolKey, now + ttl, connId)
+redis.call('ZADD', userKey, now + ttl, connId)
+redis.call('PEXPIRE', schoolKey, ttl)
+redis.call('PEXPIRE', userKey, ttl)
+return 1
+`;
+
+function _localUserCount(schoolId, userId) {
+  const set = clients.get(schoolId);
+  if (!set || !userId) return 0;
+  let n = 0;
+  for (const res of set) if (res._sseUserId === userId) n += 1;
+  return n;
+}
+
+function _localSchoolCount(schoolId) {
+  const set = clients.get(schoolId);
+  return set ? set.size : 0;
+}
 
 // ── Redis pub/sub ───────────────────────────────────────────────────────────
 // Only enabled when REDIS_HOST is set (mirrors the BullMQ/rate-limit backend
@@ -167,23 +240,88 @@ function unsubscribeSchool(schoolId) {
  * @returns {boolean} false if the per-school connection cap is reached and the
  *                    caller should reject the connection.
  */
-function addClient(schoolId, res) {
-  let set = clients.get(schoolId);
+function addClient(schoolId, res, userId) {
+  const uid = userId ? String(userId) : null;
+  const connId = `${process.pid}:${++_connSeq}:${Date.now()}`;
+  const redis = _redisForCounts();
 
-  if (set && set.size >= MAX_CONNECTIONS_PER_SCHOOL) {
+  if (redis) {
+    // Distributed admission: the Lua script prunes expired entries and checks
+    // both caps atomically, so the limit holds across every replica.
+    const now = Date.now();
+    redis
+      .eval(
+        ADMIT_SCRIPT,
+        2,
+        schoolCountKey(schoolId),
+        uid ? userCountKey(schoolId, uid) : schoolCountKey(schoolId),
+        now,
+        CONN_TTL_MS,
+        MAX_CONNECTIONS_PER_SCHOOL,
+        uid ? MAX_CONNECTIONS_PER_USER : 0,
+        connId
+      )
+      .then((admitted) => {
+        if (Number(admitted) === 0) {
+          logger.warn('SSE connection rejected — connection cap reached', {
+            schoolId,
+            userId: uid,
+            schoolCap: MAX_CONNECTIONS_PER_SCHOOL,
+            userCap: MAX_CONNECTIONS_PER_USER,
+          });
+          try {
+            res.write('event: error\ndata: {"error":"too_many_connections"}\n\n');
+            if (typeof res.end === 'function') res.end();
+          } catch {
+            // connection already gone
+          }
+          return;
+        }
+        _registerLocal(schoolId, res, uid, connId);
+      })
+      .catch((err) => {
+        _warnFallback(err.message);
+        _registerLocal(schoolId, res, uid, connId);
+      });
+    return true;
+  }
+
+  // Fallback: per-pod counting only (Redis not configured or degraded).
+  if (redisEnabled) _warnFallback('redis unavailable');
+  if (_localSchoolCount(schoolId) >= MAX_CONNECTIONS_PER_SCHOOL) {
     logger.warn('SSE connection rejected — per-school cap reached', {
       schoolId,
       cap: MAX_CONNECTIONS_PER_SCHOOL,
     });
     return false;
   }
+  if (uid && _localUserCount(schoolId, uid) >= MAX_CONNECTIONS_PER_USER) {
+    logger.warn('SSE connection rejected — per-user cap reached', {
+      schoolId,
+      userId: uid,
+      cap: MAX_CONNECTIONS_PER_USER,
+    });
+    return false;
+  }
 
+  _registerLocal(schoolId, res, uid, connId);
+  return true;
+}
+
+/**
+ * Attach a connection to the process-local registry, start its heartbeat and
+ * close handler. Shared by the Redis-admitted and fallback paths.
+ */
+function _registerLocal(schoolId, res, uid, connId) {
+  let set = clients.get(schoolId);
   if (!set) {
     set = new Set();
     clients.set(schoolId, set);
     subscribeSchool(schoolId);
   }
   set.add(res);
+  res._sseUserId = uid;
+  res._sseConnId = connId;
 
   // Issue #1054: If Redis is already degraded when this client connects, send
   // an immediate degraded signal so the client doesn't silently miss events
