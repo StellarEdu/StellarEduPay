@@ -7,13 +7,24 @@ const REDIS_RECONNECT_MAX_ATTEMPTS = parseInt(process.env.REDIS_RECONNECT_MAX_AT
 const REDIS_RECONNECT_BASE_DELAY_MS = parseInt(process.env.REDIS_RECONNECT_BASE_DELAY_MS || '500', 10);
 const REDIS_RECONNECT_MAX_DELAY_MS = parseInt(process.env.REDIS_RECONNECT_MAX_DELAY_MS || '30000', 10);
 
+/**
+ * Issue #2258: single source of truth for "is Redis configured?".
+ * Deployments may configure Redis either with REDIS_URL (TLS / managed Redis)
+ * or with REDIS_HOST. Every subsystem must use this helper instead of reading
+ * REDIS_HOST directly, otherwise REDIS_URL-only deployments silently fall back
+ * to in-memory retry queues and single-process SSE.
+ */
+function isRedisConfigured() {
+  return Boolean(process.env.REDIS_URL || process.env.REDIS_HOST);
+}
+
 let client = null;
 let subscriber = null;
 let lastRedisWarningAt = 0;
 let status = {
-  configured: Boolean(process.env.REDIS_HOST),
+  configured: isRedisConfigured(),
   connected: false,
-  status: process.env.REDIS_HOST ? 'unavailable' : 'disabled',
+  status: isRedisConfigured() ? 'unavailable' : 'disabled',
   reason: null,
   lastUpdatedAt: new Date().toISOString(),
 };
@@ -69,8 +80,7 @@ function _getRedisPassword() {
  * without a password rather than silently running unauthenticated.
  */
 function assertRedisAuthConfigured() {
-  const hasTarget = Boolean(process.env.REDIS_URL || process.env.REDIS_HOST);
-  if (!hasTarget) return;
+  if (!isRedisConfigured()) return;
   if (_getRedisPassword()) return;
   if (!_isProduction()) {
     _throttleRedisWarning('Redis is configured without a password (allowed outside production)');
@@ -298,6 +308,7 @@ module.exports = {
   getRedisConfig,
   getRedisConnectionOptions,
   getRedisStatus,
+  isRedisConfigured,
   isRedisReady,
   resetRedisClient,
   closeRedisClients,

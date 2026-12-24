@@ -1,4 +1,41 @@
-# Contributing to StellarEduPay
+# Contributing
+
+## Translation management workflow (TMS)
+
+Frontend strings live in `frontend/src/i18n/locales/<locale>.js` (ES modules,
+`export default`). `en.js` is the source of truth; every other locale is keyed
+by the same flattened key paths.
+
+### Adding or changing a string
+
+1. Add the key to `frontend/src/i18n/locales/en.js` only. Never invent keys in a
+   translated locale.
+2. Run `npm run check:i18n`. It prints per-locale coverage and fails when a
+   locale is missing more keys than its entry in
+   `scripts/i18n-coverage-baseline.json`.
+3. Raise the baseline for the affected locales in the same PR that adds English
+   strings, so the ratchet stays honest.
+
+### Translating
+
+1. Export the locale files to the TMS (or hand them to translators) as flat
+   key/value pairs; keep `{{placeholder}}` tokens and plural suffixes
+   (`_one`, `_other`, …) untouched.
+2. Import the returned translations back into
+   `frontend/src/i18n/locales/<locale>.js`, preserving the nested object shape
+   and 2-space indentation.
+3. Lower the locale's number in `scripts/i18n-coverage-baseline.json` to the new
+   missing-key count.
+
+### Rules
+
+- `fr` must stay at 100% coverage.
+- Parent-facing namespaces (`payFees`, `paymentForm`, `verifyPayment`, `errors`,
+  `unsubscribe`) must be 100% covered in every locale and can never be counted
+  against the baseline.
+- Staff-facing admin namespaces (students, payments, refunds, settings, reports,
+  fees, dashboard, …) target at least 95% coverage per locale.
+- CI runs `npm run check:i18n`; a failing check blocks merge. to StellarEduPay
 
 Thank you for your interest in contributing to StellarEduPay! This guide will help you get started with development, understand our conventions, and successfully submit your first pull request.
 

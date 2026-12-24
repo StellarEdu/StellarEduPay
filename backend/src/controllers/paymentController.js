@@ -282,23 +282,40 @@ async function createPaymentIntent(req, res, next) {
     const { schoolId } = req;
     const { studentId, feeCategory } = req.body;
 
-    const student = await Student.findOne({ schoolId, studentId });
+    // #2238 — soft-deleted students must not be able to start a payment.
+    const student = await Student.findOne({ schoolId, studentId, deletedAt: null });
     if (!student) return res.status(404).json({ error: 'Student not found', code: 'NOT_FOUND' });
 
-    let feeAmount = student.feeAmount;
+    // #2238 — charge the remaining balance, never the full fee.
+    let feeAmount = computeRemainingBalance({
+      amount: student.feeAmount,
+      totalPaid: student.totalPaid || 0,
+      remainingBalance: student.remainingBalance,
+    });
     let categoryInfo = null;
 
     if (feeCategory && student.fees?.length > 0) {
       const fee = student.fees.find((f) => f.category === feeCategory);
       if (!fee) return res.status(400).json({ error: `Fee category '${feeCategory}' not found for student`, code: 'INVALID_FEE_CATEGORY' });
-      feeAmount = fee.amount;
-      categoryInfo = { category: fee.category, amount: fee.amount, paid: fee.paid, totalPaid: fee.totalPaid || 0, remainingBalance: computeRemainingBalance(fee) };
+      feeAmount = computeRemainingBalance(fee);
+      categoryInfo = { category: fee.category, amount: fee.amount, paid: fee.paid, totalPaid: fee.totalPaid || 0, remainingBalance: feeAmount };
+    }
+
+    if (!(feeAmount > 0)) {
+      return res.status(400).json({ error: 'Nothing is due for this student', code: 'NOTHING_DUE' });
     }
 
     const limitValidation = await validatePaymentAmount(feeAmount, { schoolId });
     if (!limitValidation.valid) return res.status(400).json({ error: limitValidation.error, code: limitValidation.code });
 
-    const ttlMs = parseInt(process.env.PAYMENT_INTENT_TTL_MS, 10) || 24 * 60 * 60 * 1000;
+    // #2237 — one TTL setting: PAYMENT_INTENT_TTL_SECONDS (default 24h) governs
+    // how long an intent stays pending. PAYMENT_INTENT_TTL_MS is still honoured
+    // for backwards compatibility when the seconds var is unset.
+    const ttlMs =
+      parseInt(process.env.PAYMENT_INTENT_TTL_SECONDS, 10) * 1000 ||
+      parseInt(process.env.PAYMENT_INTENT_TTL_MS, 10) ||
+      24 * 60 * 60 * 1000;
+    const purgeTtlMs = PaymentIntent.INTENT_PURGE_TTL_MS || 180 * 24 * 60 * 60 * 1000;
 
     const feeCurrency = student.feeCurrency || req.school.feeCurrency || 'XLM';
 
@@ -340,6 +357,7 @@ async function createPaymentIntent(req, res, next) {
           memo,
           status: 'pending',
           expiresAt: new Date(Date.now() + ttlMs),
+          purgeAt: new Date(Date.now() + ttlMs + purgeTtlMs),
           startedAt: new Date(),
         });
       } catch (err) {

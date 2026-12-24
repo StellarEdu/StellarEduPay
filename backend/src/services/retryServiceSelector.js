@@ -4,7 +4,7 @@
  * Retry Service Selector
  *
  * Chooses the appropriate retry backend at startup:
- *   - BullMQ (Redis-backed) when REDIS_HOST is configured
+ *   - BullMQ (Redis-backed) when Redis is configured (REDIS_URL or REDIS_HOST)
  *   - MongoDB-backed retryService as fallback
  *
  * Only one service is started; they must never run simultaneously to avoid
@@ -12,11 +12,12 @@
  */
 
 const logger = require('../utils/logger').child('RetryServiceSelector');
+const { isRedisConfigured } = require('../config/redisClient');
 
 let _selected = null; // 'bullmq' | 'mongodb'
 
 function useBullMQ() {
-  return Boolean(process.env.REDIS_HOST);
+  return isRedisConfigured();
 }
 
 /**

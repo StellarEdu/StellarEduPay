@@ -3,6 +3,7 @@
 const bullMQRetryService = require('../services/bullMQRetryService');
 const logger = require('../utils/logger').child('BullMQAdminController');
 const { logAudit } = require('../services/auditService');
+const { parsePagination } = require('../utils/pagination');
 
 /**
  * GET /api/admin/retry-queue/failed
@@ -10,17 +11,24 @@ const { logAudit } = require('../services/auditService');
  */
 async function listFailedJobs(req, res, next) {
   try {
-    const limit = parseInt(req.query.limit, 10) || 50;
-    const offset = parseInt(req.query.offset, 10) || 0;
+    const { limit, skip: offset, error } = parsePagination(req, {
+      defaultLimit: 50,
+      maxLimit: 200,
+      strict: true,
+    });
+
+    if (error) {
+      return res.status(400).json({ error, code: 'INVALID_PAGINATION' });
+    }
 
     await bullMQRetryService.initializeRetryQueue();
 
-    const jobs = await bullMQRetryService.getJobsByState('failed', limit + offset);
-    const failedJobs = jobs.slice(offset, offset + limit);
+    const failedJobs = await bullMQRetryService.getJobsByState('failed', limit, offset);
+    const total = await bullMQRetryService.getJobCountByState('failed');
 
     res.json({
       jobs: failedJobs,
-      total: jobs.length,
+      total,
       limit,
       offset,
     });
