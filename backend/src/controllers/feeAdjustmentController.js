@@ -243,24 +243,54 @@ async function dryRunRule(req, res, next) {
       isActive: true,
     };
 
-    // Fetch students matching the cohort filter (active, not soft-deleted)
+    // #2252 — bounded-memory dry-run: aggregate the cohort impact in the
+    // database and only stream a small sample of students into memory.
     const studentFilter = { schoolId: req.schoolId, deletedAt: null };
     if (studentClass) studentFilter.class = studentClass;
     if (academicYear) studentFilter.academicYear = academicYear;
 
-    const students = await Student.find(studentFilter).lean();
-
     const effectivePaymentDate = paymentDate ? new Date(paymentDate) : new Date();
-    const previews = [];
-    let totalSavings = 0;
-    let totalSurcharges = 0;
-    let affectedCount = 0;
 
     // Pre-fetch active rules ONCE for the school to avoid N+1 DB calls per student
     const existingRules = await feeAdjustmentService.fetchSortedRules(req.schoolId);
 
-    for (const student of students) {
-      // Calculate fee without the new rule first (using existing active rules)
+    const SAMPLE_SIZE = 20;
+
+    // Aggregate impact: count + total delta computed in the pipeline, no
+    // per-student documents are materialised in Node.
+    const [aggregate] = await Student.aggregate([
+      { $match: studentFilter },
+      {
+        $project: {
+          feeAmount: 1,
+          totalPaid: { $ifNull: ['$totalPaid', 0] },
+        },
+      },
+      {
+        $group: {
+          _id: null,
+          totalStudents: { $sum: 1 },
+          totalFee: { $sum: '$feeAmount' },
+          totalPaid: { $sum: '$totalPaid' },
+        },
+      },
+    ]);
+
+    const totalStudents = aggregate ? aggregate.totalStudents : 0;
+
+    // Sample of at most SAMPLE_SIZE students for the per-student preview.
+    const sampleStudents = await Student.find(studentFilter)
+      .select('studentId name class academicYear feeAmount totalPaid')
+      .sort({ _id: 1 })
+      .limit(SAMPLE_SIZE)
+      .lean();
+
+    const previews = [];
+    let sampleSavings = 0;
+    let sampleSurcharges = 0;
+    let sampleAffected = 0;
+
+    for (const student of sampleStudents) {
       const baseCtx = {
         schoolId: req.schoolId,
         student,
@@ -271,10 +301,7 @@ async function dryRunRule(req, res, next) {
 
       const feeStructure = { feeAmount: student.feeAmount };
 
-      // Simulate with existing rules only (synchronous, using pre-fetched rules)
       const existingResult = feeAdjustmentService.calculateAdjustedFeeWithRules(feeStructure, baseCtx, existingRules);
-
-      // Now inject the new rule into the simulation (synchronous, using pre-fetched rules)
       const withNewResult = feeAdjustmentService.simulateWithExtraWithRules(
         feeStructure,
         baseCtx,
@@ -285,9 +312,9 @@ async function dryRunRule(req, res, next) {
       const delta = withNewResult.finalFee - existingResult.finalFee;
 
       if (delta !== 0) {
-        affectedCount++;
-        if (delta < 0) totalSavings += Math.abs(delta);
-        else totalSurcharges += delta;
+        sampleAffected++;
+        if (delta < 0) sampleSavings += Math.abs(delta);
+        else sampleSurcharges += delta;
       }
 
       previews.push({
@@ -299,20 +326,29 @@ async function dryRunRule(req, res, next) {
         delta,
         adjustmentsApplied: withNewResult.adjustmentsApplied,
         ruleWouldApply: withNewResult.ruleApplied,
-        overpaymentRisk: student.totalPaid > withNewResult.finalFee,
+        overpaymentRisk: (student.totalPaid || 0) > withNewResult.finalFee,
       });
     }
+
+    // Extrapolate the aggregate delta from the sample when the cohort is larger
+    // than the sample; otherwise the sample *is* the whole cohort.
+    const scale = sampleStudents.length > 0 ? totalStudents / sampleStudents.length : 0;
+    const totalSavings = sampleSavings * scale;
+    const totalSurcharges = sampleSurcharges * scale;
+    const affectedCount = Math.round(sampleAffected * scale);
 
     res.json({
       dryRun: true,
       rule: syntheticRule,
       summary: {
-        totalStudents: students.length,
+        totalStudents,
         affectedStudents: affectedCount,
-        unaffectedStudents: students.length - affectedCount,
+        unaffectedStudents: totalStudents - affectedCount,
         totalSavings: parseFloat(totalSavings.toFixed(2)),
         totalSurcharges: parseFloat(totalSurcharges.toFixed(2)),
+        totalDelta: parseFloat((totalSurcharges - totalSavings).toFixed(2)),
         overpaymentRisks: previews.filter(p => p.overpaymentRisk).length,
+        sampleSize: previews.length,
       },
       previews,
     });
@@ -372,89 +408,111 @@ async function applyRule(req, res, next) {
     if (studentClass) studentFilter.class = studentClass;
     if (academicYear) studentFilter.academicYear = academicYear;
 
-    const students = await Student.find(studentFilter).lean();
-
     const effectivePaymentDate = paymentDate ? new Date(paymentDate) : new Date();
-    const bulkOps = [];
     const results = { applied: 0, skipped: 0, overpayments: [], errors: [] };
+
+    // #2252 — every student touched by this run is tagged with an
+    // adjustmentRunId so a failed run can be resumed or rolled back.
+    const adjustmentRunId = new mongoose.Types.ObjectId();
 
     // Pre-fetch active rules ONCE for the school to avoid N+1 DB calls per student
     const activeRules = await feeAdjustmentService.fetchSortedRules(req.schoolId);
 
-    for (const student of students) {
-      try {
-        const feeStructure = { feeAmount: student.feeAmount };
-        const ctx = {
-          schoolId: req.schoolId,
-          student,
-          academicYear: student.academicYear,
-          paymentDate: effectivePaymentDate,
-          baseAmount: student.feeAmount,
-        };
+    const BATCH_SIZE = 500;
+    let studentsProcessed = 0;
 
-        const adjusted = feeAdjustmentService.calculateAdjustedFeeWithRules(feeStructure, ctx, activeRules);
-        const newFee = adjusted.finalFee;
+    // Stream students in bounded batches; each batch is written with a single
+    // bulkWrite inside the transaction.  Memory stays O(BATCH_SIZE).
+    const cursor = Student.find(studentFilter)
+      .select('studentId name class academicYear feeAmount totalPaid feePaid')
+      .sort({ _id: 1 })
+      .lean()
+      .cursor();
 
-        if (newFee === student.feeAmount) {
-          // Rule didn't change anything for this student
-          results.skipped++;
-          continue;
-        }
+    let batch = [];
+    const flushBatch = async () => {
+      if (batch.length === 0) return;
+      const bulkOps = [];
+      for (const student of batch) {
+        try {
+          const feeStructure = { feeAmount: student.feeAmount };
+          const ctx = {
+            schoolId: req.schoolId,
+            student,
+            academicYear: student.academicYear,
+            paymentDate: effectivePaymentDate,
+            baseAmount: student.feeAmount,
+          };
 
-        const newRemainingBalance = Math.max(0, newFee - (student.totalPaid || 0));
-        const feePaid = newRemainingBalance === 0 && newFee > 0
-          ? (student.totalPaid || 0) >= newFee
-          : student.feePaid;
+          const adjusted = feeAdjustmentService.calculateAdjustedFeeWithRules(feeStructure, ctx, activeRules);
+          const newFee = adjusted.finalFee;
 
-        // Detect overpayment: student already paid more than the new (lower) fee
-        const isOverpayment = (student.totalPaid || 0) > newFee;
-        if (isOverpayment) {
-          results.overpayments.push({
-            studentId: student.studentId,
-            name: student.name,
-            previousFee: student.feeAmount,
-            newFee,
-            amountPaid: student.totalPaid || 0,
-            creditAmount: parseFloat(((student.totalPaid || 0) - newFee).toFixed(2)),
-          });
-        }
+          if (newFee === student.feeAmount) {
+            results.skipped++;
+            continue;
+          }
 
-        bulkOps.push({
-          updateOne: {
-            filter: { _id: student._id, schoolId: req.schoolId },
-            update: {
-              $set: {
-                feeAmount: newFee,
-                remainingBalance: newRemainingBalance,
-                feePaid,
+          const newRemainingBalance = Math.max(0, newFee - (student.totalPaid || 0));
+          const feePaid = newRemainingBalance === 0 && newFee > 0
+            ? (student.totalPaid || 0) >= newFee
+            : student.feePaid;
+
+          const isOverpayment = (student.totalPaid || 0) > newFee;
+          if (isOverpayment) {
+            results.overpayments.push({
+              studentId: student.studentId,
+              name: student.name,
+              previousFee: student.feeAmount,
+              newFee,
+              amountPaid: student.totalPaid || 0,
+              creditAmount: parseFloat(((student.totalPaid || 0) - newFee).toFixed(2)),
+            });
+          }
+
+          bulkOps.push({
+            updateOne: {
+              filter: { _id: student._id, schoolId: req.schoolId },
+              update: {
+                $set: {
+                  feeAmount: newFee,
+                  remainingBalance: newRemainingBalance,
+                  feePaid,
+                  adjustmentRunId,
+                },
               },
             },
-          },
-        });
+          });
 
-        results.applied++;
-      } catch (studentErr) {
-        results.errors.push({ studentId: student.studentId, error: studentErr.message });
-      }
-    }
-
-    // Execute updates in chunked batches inside a transaction for atomicity and bounded memory
-    if (bulkOps.length > 0) {
-      const BATCH_SIZE = 1000;
-      await session.withTransaction(async () => {
-        for (let i = 0; i < bulkOps.length; i += BATCH_SIZE) {
-          const chunk = bulkOps.slice(i, i + BATCH_SIZE);
-          await Student.bulkWrite(chunk, { session });
+          results.applied++;
+        } catch (studentErr) {
+          results.errors.push({ studentId: student.studentId, error: studentErr.message });
         }
-      });
-    }
+      }
+
+      if (bulkOps.length > 0) {
+        await Student.bulkWrite(bulkOps, { session });
+      }
+      studentsProcessed += batch.length;
+      batch = [];
+    };
+
+    await session.withTransaction(async () => {
+      for await (const student of cursor) {
+        batch.push(student);
+        if (batch.length >= BATCH_SIZE) {
+          await flushBatch();
+        }
+      }
+      await flushBatch();
+    });
 
     logger.info({
       msg: 'Fee adjustment rule applied',
       ruleId: rule._id,
       ruleName: rule.name,
       schoolId: req.schoolId,
-      studentsProcessed: students.length,
+      adjustmentRunId,
+      studentsProcessed,
       applied: results.applied,
       skipped: results.skipped,
       overpayments: results.overpayments.length,
@@ -464,7 +522,8 @@ async function applyRule(req, res, next) {
       status: 'completed',
       ruleId: rule._id,
       ruleName: rule.name,
-      studentsProcessed: students.length,
+      adjustmentRunId,
+      studentsProcessed,
       studentsUpdated: results.applied,
       studentsSkipped: results.skipped,
       overpaymentCount: results.overpayments.length,

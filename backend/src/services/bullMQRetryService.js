@@ -217,28 +217,33 @@ async function getJobDetails(jobId) {
 /**
  * Get jobs by state
  */
-async function getJobsByState(state, limit = 50) {
+async function getJobsByState(state, limit = 50, offset = 0) {
   try {
     await initializeRetryQueue();
     const queue = queueInstance.queue;
+
+    const safeLimit = Math.min(Math.max(1, Math.trunc(Number(limit)) || 50), 200);
+    const safeOffset = Math.max(0, Math.trunc(Number(offset)) || 0);
+    const start = safeOffset;
+    const end = safeOffset + safeLimit - 1;
 
     let jobs = [];
 
     switch (state) {
       case 'waiting':
-        jobs = await queue.getWaiting(0, limit);
+        jobs = await queue.getWaiting(start, end);
         break;
       case 'active':
-        jobs = await queue.getActive(0, limit);
+        jobs = await queue.getActive(start, end);
         break;
       case 'completed':
-        jobs = await queue.getCompleted(0, limit);
+        jobs = await queue.getCompleted(start, end);
         break;
       case 'failed':
-        jobs = await queue.getFailed(0, limit);
+        jobs = await queue.getFailed(start, end);
         break;
       case 'delayed':
-        jobs = await queue.getDelayed(0, limit);
+        jobs = await queue.getDelayed(start, end);
         break;
       default:
         throw new Error(`Invalid state: ${state}`);
@@ -255,6 +260,34 @@ async function getJobsByState(state, limit = 50) {
 
   } catch (error) {
     logger.error('Failed to get jobs by state', { state, error: error.message });
+    throw error;
+  }
+}
+
+/**
+ * Count jobs in a given state
+ */
+async function getJobCountByState(state) {
+  try {
+    await initializeRetryQueue();
+    const queue = queueInstance.queue;
+
+    switch (state) {
+      case 'waiting':
+        return await queue.getWaitingCount();
+      case 'active':
+        return await queue.getActiveCount();
+      case 'completed':
+        return await queue.getCompletedCount();
+      case 'failed':
+        return await queue.getFailedCount();
+      case 'delayed':
+        return await queue.getDelayedCount();
+      default:
+        throw new Error(`Invalid state: ${state}`);
+    }
+  } catch (error) {
+    logger.error('Failed to count jobs by state', { state, error: error.message });
     throw error;
   }
 }
@@ -434,6 +467,7 @@ module.exports = {
   getRetryQueueStats,
   getJobDetails,
   getJobsByState,
+  getJobCountByState,
   retryJobImmediately,
   removeJob,
   cleanupOldJobs,
